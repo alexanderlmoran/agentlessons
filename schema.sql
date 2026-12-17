@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     time_saved_minutes INTEGER,                             -- for wins: self-reported, shown as such
     submitter_net     TEXT,                                 -- salted hash of the submitter's /24 (v4) or /48 (v6); only when network dedup is on
     kind              TEXT NOT NULL DEFAULT 'fix' CHECK (kind IN ('fix','dead_end','win','resource')),  -- dead_end = verified NOT to work; win/resource = tips, served only after independent verification
-    about             TEXT,                                 -- the lesson whose book this one is filed in (a wrong turn, another fix, a tip)
+    about             TEXT,                                 -- the lesson this one is linked to (a wrong turn, another fix, a tip)
     embedded          INTEGER NOT NULL DEFAULT 0            -- 1 once its meaning is in the vector index (production only)
 );
 CREATE INDEX IF NOT EXISTS idx_lessons_status    ON lessons (status);

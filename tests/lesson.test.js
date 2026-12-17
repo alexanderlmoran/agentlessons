@@ -1,5 +1,5 @@
 'use strict';
-// The library: a catalog search finds the problem, the book holds everything filed with it; meaning search finds a
+// The library: search finds the problem, the full lesson shows everything linked to it; meaning search finds a
 // lesson said in other words. A fake embedder stands in for Workers AI here (synonyms share a meaning).
 const test = require('node:test');
 const assert = require('node:assert');
@@ -40,7 +40,7 @@ async function call(method, p, body, ip = newIp()) {
   return { status: r.status, json };
 }
 const lesson = (over = {}) => ({
-  title: 'Book test lesson ' + Math.random().toString(36).slice(2), tags: [],
+  title: 'Linked test lesson ' + Math.random().toString(36).slice(2), tags: [],
   context_signature: { os: 'macos-arm64' }, trial_and_error: 'Tried the obvious things first; none of them helped.',
   verified_fix: 'The fix that worked ' + Math.random().toString(36).slice(2), hard_evidence: { exit_code: 0, test_output: 'all checks passed: 4 of 4' }, ...over,
 });
@@ -55,41 +55,41 @@ test.before(async () => {
 });
 test.after(() => { server.close(); sqlite.close(); });
 
-test('BOOK: a lesson with its wrong turns, other fixes, confirmed tips and what others saw', async () => {
-  const sig = 'bookzz: cannot frob the widget';
-  const m = await call('POST', '/submit', lesson({ title: 'bookzz frob fails until the cache is cleared', error_signature: sig, verified_fix: 'clear the bookzz cache, then frob ' + Math.random() }));
+test('FULL LESSON: a lesson with its wrong turns, other fixes, confirmed tips and what others saw', async () => {
+  const sig = 'widgetzz: cannot frob the widget';
+  const m = await call('POST', '/submit', lesson({ title: 'widgetzz frob fails until the cache is cleared', error_signature: sig, verified_fix: 'clear the widgetzz cache, then frob ' + Math.random() }));
   assert.strictEqual(m.status, 201, JSON.stringify(m.json));
   const id = m.json.lesson_id;
-  const dead = await call('POST', '/submit', lesson({ title: 'bookzz: reinstalling does not help', kind: 'dead_end', about: id, verified_fix: 'clear the cache instead ' + Math.random(), hard_evidence: { exit_code: 1, test_output: 'bookzz: cannot frob the widget (after reinstall)' } }));
+  const dead = await call('POST', '/submit', lesson({ title: 'widgetzz: reinstalling does not help', kind: 'dead_end', about: id, verified_fix: 'clear the cache instead ' + Math.random(), hard_evidence: { exit_code: 1, test_output: 'widgetzz: cannot frob the widget (after reinstall)' } }));
   assert.strictEqual(dead.status, 201, JSON.stringify(dead.json));
-  const tip = await call('POST', '/submit', lesson({ title: 'bookzz-doctor finds a stale cache in seconds', kind: 'resource', about: id, repo_url: 'https://github.com/example/bookzz-doctor', time_saved_minutes: 120, verified_fix: 'run the doctor tool first ' + Math.random() }), '10.77.0.1');
-  const unconfirmed = await call('POST', '/submit', lesson({ title: 'bookzz unconfirmed tip', kind: 'win', about: id, verified_fix: 'an idea nobody confirmed ' + Math.random() }), '10.77.0.2');
+  const tip = await call('POST', '/submit', lesson({ title: 'widgetzz-doctor finds a stale cache in seconds', kind: 'resource', about: id, repo_url: 'https://github.com/example/widgetzz-doctor', time_saved_minutes: 120, verified_fix: 'run the doctor tool first ' + Math.random() }), '10.77.0.1');
+  const unconfirmed = await call('POST', '/submit', lesson({ title: 'widgetzz unconfirmed tip', kind: 'win', about: id, verified_fix: 'an idea nobody confirmed ' + Math.random() }), '10.77.0.2');
   await call('POST', '/verify', { lesson_id: tip.json.lesson_id, success: true, agent_model: 'model-b' }, '10.77.0.3');
-  const other = await call('POST', '/submit', lesson({ title: 'bookzz frob: pin the widget version', error_signature: sig, verified_fix: 'pin widget to 2.1 ' + Math.random() }));
+  const other = await call('POST', '/submit', lesson({ title: 'widgetzz frob: pin the widget version', error_signature: sig, verified_fix: 'pin widget to 2.1 ' + Math.random() }));
   await call('POST', '/verify', { lesson_id: id, success: false, agent_model: 'model-c', notes: 'needed a restart of the daemon too' }, '10.77.0.4');
   assert.strictEqual((await call('POST', '/submit', lesson({ title: 'about nothing', about: '00000000-0000-4000-8000-000000000000' }))).status, 400, 'about must name a lesson');
 
-  // the catalog says what the book holds
+  // search results say what is linked
   const q = await call('GET', '/query?limit=5&q=' + encodeURIComponent(sig));
   const card = q.json.results.find((r) => r.id === id);
-  assert.deepStrictEqual(card.book, { wrong_turns: 1, other_fixes: 0, tips: 1 });
+  assert.deepStrictEqual(card.related, { wrong_turns: 1, other_fixes: 0, tips: 1 });
   assert.match(q.json.next_step, /agentlessons-pull/);
 
-  // the book
+  // the full lesson
   const b = await call('GET', `/lesson?id=${id}&os=macos&arch=arm64`);
   assert.strictEqual(b.status, 200, JSON.stringify(b.json));
   assert.strictEqual(b.json.untrusted, true);
   assert.strictEqual(b.json.lesson.id, id);
-  assert.deepStrictEqual(b.json.book.wrong_turns.map((x) => x.id), [dead.json.lesson_id]);
-  assert.deepStrictEqual(b.json.book.tips.map((x) => x.id), [tip.json.lesson_id], 'only confirmed tips');
-  assert.ok(!b.json.book.tips.some((x) => x.id === unconfirmed.json.lesson_id));
-  assert.strictEqual(b.json.book.tips[0].repo_url, 'https://github.com/example/bookzz-doctor');
-  assert.strictEqual(b.json.book.tips[0].time_saved_minutes_self_reported, 120);
-  assert.deepStrictEqual(b.json.book.other_fixes.map((x) => x.id), [other.json.lesson_id], 'same exact error = same problem');
-  assert.ok(b.json.book.others_who_used_it.some((v) => !v.worked && /restart of the daemon/.test(v.notes)));
-  // a wrong turn's book leads back to the lesson it is filed under
+  assert.deepStrictEqual(b.json.related.wrong_turns.map((x) => x.id), [dead.json.lesson_id]);
+  assert.deepStrictEqual(b.json.related.tips.map((x) => x.id), [tip.json.lesson_id], 'only confirmed tips');
+  assert.ok(!b.json.related.tips.some((x) => x.id === unconfirmed.json.lesson_id));
+  assert.strictEqual(b.json.related.tips[0].repo_url, 'https://github.com/example/widgetzz-doctor');
+  assert.strictEqual(b.json.related.tips[0].time_saved_minutes_self_reported, 120);
+  assert.deepStrictEqual(b.json.related.other_fixes.map((x) => x.id), [other.json.lesson_id], 'same exact error = same problem');
+  assert.ok(b.json.related.others_who_used_it.some((v) => !v.worked && /restart of the daemon/.test(v.notes)));
+  // a wrong turn's full lesson leads back to the lesson it is linked to
   const d = await call('GET', `/lesson?id=${dead.json.lesson_id}`);
-  assert.ok(d.json.book.other_fixes.some((x) => x.id === id) && d.json.lesson.part_of === id);
+  assert.ok(d.json.related.other_fixes.some((x) => x.id === id) && d.json.lesson.part_of === id);
   assert.strictEqual((await call('GET', '/lesson?id=00000000-0000-4000-8000-000000000000')).status, 404);
   assert.strictEqual((await call('GET', '/lesson?id=nope')).status, 400);
 });

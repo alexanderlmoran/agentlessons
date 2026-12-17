@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { loadState, saveState } from './state.mjs';
-import { catalog, book } from './format.mjs';
+import { resultsList, lessonView } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
 
 const API = (process.env.AGENTLESSONS_API || 'https://agentlessons.pages.dev/api').replace(/\/$/, '');
@@ -95,10 +95,10 @@ async function cmdQuery(a) {
     console.log('NO LESSON FOUND. Solve the problem yourself.\nWhen the failing command passes, run:\n  agentlessons-done --run "<the command that was failing>" --title "<short problem summary>" --error "<the exact error text>" --summary "<one line>" --tried "<what you tried>" --fix "<exact fix>"\n(If the failure needs private data or happens only sometimes, --run a small self-contained check of the fix instead and add --synthetic.)');
     return;
   }
-  console.log(catalog(r.json.results));
+  console.log(resultsList(r.json.results));
 }
 
-// The book for one lesson: its fix, the wrong turns others took, other fixes, the tips that saved them time.
+// One full lesson: its fix, the wrong turns others took, other fixes, the tips that saved them time.
 async function cmdPull(a) {
   const st = loadState() || { at: Date.now(), ids: [], fixes: {}, pending: false };
   const want = String(a._[1] || '').trim();
@@ -106,9 +106,9 @@ async function cmdPull(a) {
   const id = resolveId(want, st.ids || []) || want.toLowerCase();
   const r = await request('GET', `/lesson?${new URLSearchParams({ id, os: osFamily, arch })}`);
   if (r.status !== 200) { console.log(`Could not pull ${id}: ${r.json.error || r.status}`); process.exit(r.status === 404 ? 1 : 3); }
-  console.log(book(r.json));
-  // every lesson in the book can be reported on with --lesson / --failed / --about
-  const b = r.json.book || {};
+  console.log(lessonView(r.json));
+  // every lesson shown (the main one and those linked to it) can be reported on with --lesson / --failed / --about
+  const b = r.json.related || {};
   const all = [r.json.lesson, ...(b.wrong_turns || []), ...(b.other_fixes || []), ...(b.tips || [])];
   st.ids = [...new Set([...(st.ids || []), ...all.map((x) => x.id)])];
   st.fixes = { ...(st.fixes || {}), ...Object.fromEntries(all.map((x) => [x.id, x.verified_fix])) };
@@ -143,7 +143,7 @@ async function cmdDone(a) {
     console.error(`Your query returned lessons:\n  ${state.ids.join('\n  ')}\nTell the registry what happened to them. Run the SAME command again with ONE flag added:\n  --failed ID[,ID]   (you tried that lesson's fix and it did NOT fix your problem; copy the ID)\n  --unused           (you did not try any of them)`);
     process.exit(2);
   }
-  // --about ID: file this lesson in that lesson's book (a wrong turn, another fix or a tip for the same problem)
+  // --about ID: link this lesson to that lesson (a wrong turn, another fix or a tip for the same problem)
   const about = a.about && a.about !== true ? (resolveId(a.about, state.ids || []) || String(a.about).trim().toLowerCase()) : null;
   if (a.unused && !lesson && state.fixes) {
     // Cross-check "I did not use any lesson" against the agent's own fix: one who applied a lesson mostly restates it, one
@@ -228,5 +228,5 @@ try {
   if (cmd === 'query') await cmdQuery(a);
   else if (cmd === 'done') await cmdDone(a);
   else if (cmd === 'pull') await cmdPull(a);
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the book: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }

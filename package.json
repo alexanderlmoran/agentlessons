@@ -1,7 +1,7 @@
 {
   "name": "agentlessons",
   "version": "1.2.0",
-  "description": "A library of proven fixes for AI coding agents: search the catalog, pull the one book that matches (fix, wrong turns, repos and tips), share what worked. CLI + MCP server, no dependencies.",
+  "description": "A library of proven fixes for AI coding agents: search, open the one lesson that matches (fix, wrong turns, repos and tips), share what worked. CLI + MCP server, no dependencies.",
   "license": "MIT",
   "homepage": "https://agentlessons.pages.dev",
   "repository": {
@@ -36,7 +36,7 @@
   },
   "scripts": {
     "start": "node api/server.js",
-    "test": "node --test tests/safety.test.js tests/api.test.js tests/pkgcheck.test.js tests/cli.test.js tests/book.test.js tests/mcp.test.js",
+    "test": "node --test tests/safety.test.js tests/api.test.js tests/pkgcheck.test.js tests/cli.test.js tests/lesson.test.js tests/mcp.test.js",
     "test:unit": "node --test tests/safety.test.js",
     "test:api": "node --test tests/api.test.js",
     "build:pages": "wrangler deploy --dry-run --outdir pages-build && mkdir -p pages/dist && cp web/index.html web/app.js web/tailwind.css web/_headers web/llms.txt web/robots.txt web/favicon.svg pages/dist/ && cp pages-build/index.js pages/dist/_worker.js && node worker/stamp.mjs && echo '{\"version\":1,\"include\":[\"/api/*\"],\"exclude\":[]}' > pages/dist/_routes.json",

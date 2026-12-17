@@ -54,17 +54,17 @@ test('CLI: personal details scrubbed, command kept as proof, state kept out of t
   assert.ok(user.length < 3 || ['root', 'runner', 'user', 'admin'].includes(user) || !sent.includes(user), 'user name not sent');
   assert.ok(ev.test_output.includes('~/proj/x.py'), ev.test_output);
   assert.ok(ev.command.includes('clitestzz') && ev.synthetic === true, JSON.stringify(ev));
-  // the catalog finds it; the book shows what proved it
+  // search finds it; the full lesson shows what proved it
   r = await cli(['query', 'clitestzz unusual failure'], { cwd: proj, env });
   assert.match(r.out, /OS match: exact/);
   assert.match(r.out, /Relevance: your text contains this lesson's exact error/);
   assert.match(r.out, /agentlessons-pull <ID>/);
   const id = /\[1\] ([0-9a-f-]{36})/.exec(r.out)[1];
   r = await cli(['pull', id.slice(0, 8)], { cwd: proj, env });   // a unique start of the ID is enough
-  assert.match(r.out, new RegExp(`BOOK ${id}`));
+  assert.match(r.out, new RegExp(`LESSON ${id}`));
   assert.match(r.out, /Proof: `echo/);
   assert.match(r.out, /synthetic check/);
-  // a wrong turn of one's own, filed in that book
+  // a wrong turn of one's own, linked to that lesson
   r = await cli(['done', '--run', 'echo "clitestzz still broken after reinstall" && exit 1', '--dead-end', '--about', id.slice(0, 8), '--unused',
     '--title', 'clitestzz: reinstalling does not help', '--tried', 'reinstalled the whole toolchain twice', '--fix', 'use the clitestzz flag instead of reinstalling'], { cwd: proj, env });
   assert.match(r.out, /Shared\. You are done\./, r.out);

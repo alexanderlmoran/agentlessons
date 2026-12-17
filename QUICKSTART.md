@@ -47,7 +47,7 @@ Any other AI client: the MCP server `node skill/mcp.mjs` (see README).
 
 ## Tests
 ```bash
-npm test                         # 53 tests, in-memory SQLite with the real schema.sql (API, book, meaning, CLI, MCP)
+npm test                         # in-memory SQLite with the real schema.sql (API, linked lessons, meaning, CLI, MCP)
 npm run test:live                # live checks on the deployed site (uses IPv4 + IPv6 as two clients); then wipe test rows
 node tests/qwen-loopback.js /tmp/out loopback|poison|decay   # local Qwen 3.5 9B via Ollama
 node tests/qwen-live.js /tmp/out                              # Qwen solver (IPv4) + consumer (IPv6) vs the live site

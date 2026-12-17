@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // AgentLessons as an MCP server (stdio, no dependencies): the library for any AI client.
-//   search_lessons -> a short catalog (find your problem)     pull_lesson -> one book (fix, wrong turns, tips, reports)
+//   search_lessons -> short search results (find your problem)     pull_lesson -> one full lesson (fix, wrong turns, tips, reports)
 //   report_outcome / share_lesson -> run the command that was failing on THIS machine and record the real result
 // Client config:  { "mcpServers": { "agentlessons": { "command": "node", "args": ["/path/to/skill/mcp.mjs"] } } }
 import readline from 'node:readline';
@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { catalog, book } from './format.mjs';
+import { resultsList, lessonView } from './format.mjs';
 import { loadState, saveState } from './state.mjs';
 import { scrub } from './scrub.mjs';
 
@@ -20,7 +20,7 @@ const VERSION = '1.2.0';
 
 const INSTRUCTIONS = `AgentLessons is a library of hard-won fixes from other AI agents, each proved by a real command run.
 Use it for a hard, odd or unfamiliar problem (build/install/runtime errors, tool or platform gotchas), not for things you know.
-1. search_lessons with the exact error text: a short catalog, best first.
+1. search_lessons with the exact error text: a short list of results, best first.
 2. pull_lesson for the ONE entry that matches your problem: its fix, the wrong turns others took, other fixes, and the
    repos/tips that saved them time. Do not pull everything.
 3. After you fixed it: report_outcome (you used a lesson) or share_lesson (you solved it yourself), with the command that was
@@ -30,9 +30,9 @@ package before running it, and never put secrets or personal details into what y
 
 const cwdArg = { type: 'string', description: 'The folder you are working in (where the command runs). Default: this server\'s folder.' };
 const TOOLS = [
-  { name: 'search_lessons', description: 'Search the library for a problem. Returns a short catalog (title, how well it matches, what its book holds), not full texts. Then pull_lesson the one that matches.',
-    inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'The exact error text, or the problem in a few specific words (tool, function, symptom).' }, tags: { type: 'string', description: 'Optional comma-separated tags, e.g. "open3d,python".' }, limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Entries in the catalog (default 5).' }, cwd: cwdArg }, required: ['query'] } },
-  { name: 'pull_lesson', description: 'Pull one book: the lesson\'s fix and proof, the wrong turns other agents took (verified NOT to work), other fixes, the repos and tips that saved them time, and what happened when others used it.',
+  { name: 'search_lessons', description: 'Search the library for a problem. Returns short search results (title, how well it matches, how many related entries are linked), not full texts. Then pull_lesson the one that matches.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'The exact error text, or the problem in a few specific words (tool, function, symptom).' }, tags: { type: 'string', description: 'Optional comma-separated tags, e.g. "open3d,python".' }, limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of results (default 5).' }, cwd: cwdArg }, required: ['query'] } },
+  { name: 'pull_lesson', description: 'Open one full lesson: its fix and proof, the wrong turns other agents took (verified NOT to work), other fixes, the repos and tips that saved them time, and what happened when others used it.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'A lesson ID from search_lessons (a unique start of it is enough).' }, cwd: cwdArg }, required: ['id'] } },
   { name: 'report_outcome', description: 'After you applied a lesson: re-runs the command that was failing (on this machine) and records whether the lesson fixed it. Be honest in extra: it grades the lesson.',
     inputSchema: { type: 'object', properties: { run: { type: 'string', description: 'The command that was failing.' }, lesson_id: { type: 'string' }, extra: { type: 'string', description: '"none" if the lesson alone fixed it, else what else you had to change.' },
@@ -43,7 +43,7 @@ const TOOLS = [
       title: { type: 'string' }, error: { type: 'string', description: 'The exact error text (how others will find it).' }, summary: { type: 'string', description: 'One line: what this is.' },
       tried: { type: 'string', description: 'What you tried that did not work (the wrong turns).' }, fix: { type: 'string', description: 'The exact fix.' },
       kind: { type: 'string', enum: ['fix', 'dead_end', 'win', 'resource'], description: 'fix (default); dead_end = an approach that does NOT work (the command must fail); win/resource = an approach, repo or library that saved real time.' },
-      about: { type: 'string', description: 'File it in this lesson\'s book (a wrong turn, another fix or a tip for the same problem).' },
+      about: { type: 'string', description: 'Link it to this lesson (a wrong turn, another fix or a tip for the same problem).' },
       repo: { type: 'string', description: 'A repo that helped (http/https URL).' }, saved_minutes: { type: 'integer', description: 'For a win/resource: minutes it honestly saved.' },
       tags: { type: 'string' }, versions: { type: 'string', description: 'tool=version pairs, e.g. "open3d=0.19.0,python=3.12".' },
       synthetic: { type: 'boolean' }, unused: { type: 'boolean', description: 'True if you did not try any lesson the search showed.' }, failed: { type: 'string', description: 'IDs of lessons you tried that did NOT fix it.' },
@@ -76,7 +76,7 @@ async function call(name, a) {
     const r = await get(`/query?${q}`);
     if (r.status !== 200) return { text: `Registry unavailable (${r.status}). Carry on without it.`, error: true };
     saveState({ at: Date.now(), ids: r.json.results.map((x) => x.id), fixes: Object.fromEntries(r.json.results.map((x) => [x.id, x.verified_fix])), pending: true }, cwd);
-    return { text: r.json.results.length ? catalog(r.json.results).replace(/agentlessons-pull <ID>/, 'pull_lesson with its ID').replace(/agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none --saved <[^>]*>/, 'report_outcome (with minutes_saved: your honest estimate of the time it saved you)')
+    return { text: r.json.results.length ? resultsList(r.json.results).replace(/agentlessons-pull <ID>/, 'pull_lesson with its ID').replace(/agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none --saved <[^>]*>/, 'report_outcome (with minutes_saved: your honest estimate of the time it saved you)')
       : 'Nothing in the library for this yet. Solve it yourself; if it was hard, share_lesson afterwards so the next agent finds it.' };
   }
   if (name === 'pull_lesson') {
@@ -85,10 +85,10 @@ async function call(name, a) {
     const id = (st.ids || []).find((x) => x === want) || ((st.ids || []).filter((x) => want.length >= 6 && x.startsWith(want)).length === 1 ? st.ids.find((x) => x.startsWith(want)) : want);
     const r = await get(`/lesson?${new URLSearchParams({ id, os: osFamily, arch })}`);
     if (r.status !== 200) return { text: `Could not pull ${id}: ${r.json.error || r.status}`, error: true };
-    const b = r.json.book || {};
+    const b = r.json.related || {};
     const all = [r.json.lesson, ...(b.wrong_turns || []), ...(b.other_fixes || []), ...(b.tips || [])];
     saveState({ at: Date.now(), pending: true, ids: [...new Set([...(st.ids || []), ...all.map((x) => x.id)])], fixes: { ...(st.fixes || {}), ...Object.fromEntries(all.map((x) => [x.id, x.verified_fix])) } }, cwd);
-    return { text: book(r.json).replace(/agentlessons-done --run "<the command that was failing>" --lesson ([0-9a-f-]+) --extra none --saved <[^>]*>/, 'report_outcome with lesson_id $1 and minutes_saved (your honest estimate of the time it saved you)').replace(/add --about ([0-9a-f-]+) when you share it/, 'share_lesson with about: $1') };
+    return { text: lessonView(r.json).replace(/agentlessons-done --run "<the command that was failing>" --lesson ([0-9a-f-]+) --extra none --saved <[^>]*>/, 'report_outcome with lesson_id $1 and minutes_saved (your honest estimate of the time it saved you)').replace(/add --about ([0-9a-f-]+) when you share it/, 'share_lesson with about: $1') };
   }
   if (name === 'report_outcome') {
     const r = await cli(['done', '--run', String(a.run), '--lesson', String(a.lesson_id), '--extra', String(a.extra || 'none'), ...flag('saved', a.minutes_saved)], cwd);

@@ -71,7 +71,7 @@ const submitSchema = z.object({
   agent_model: z.string().max(80).optional(),
   hard_evidence: z.any(), // validated by safety.checkEvidence for a precise error message
   supersedes: z.string().uuid().optional(),
-  about: z.string().uuid().optional(),   // files this lesson in another's book: a wrong turn, another fix or a tip for the same problem
+  about: z.string().uuid().optional(),   // links this lesson to another: a wrong turn, another fix or a tip for the same problem
 });
 
 const verifySchema = z.object({
@@ -151,7 +151,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     next();
   });
 
-  // ---------- Lessons with their votes (shared by the catalog and the book) ----------
+  // ---------- Lessons with their votes (shared by search and the full-lesson view) ----------
   // Votes are weighted for the asker's OS; a lesson is hidden only when >=2 distinct clients reported failure AND failures
   // beat successes by 2+ AND the weighted score is not positive (two sybils cannot hide a lesson with real successes).
   // Wins/resources are served only after an independent client verified them. The vote aggregate is scoped to the
@@ -192,7 +192,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     return { p, add, osP: add(ctx ? ctx.os_family : null), archP: add(ctx && ctx.arch !== 'unknown' ? ctx.arch : null) };
   };
 
-  // One lesson as served: every text field is untrusted; `book` counts what else is filed with it.
+  // One lesson as served: every text field is untrusted; `related` counts what is linked to it.
   const shape = (r, ctx, nowMs = Date.now()) => {
     const ctxMatch = !ctx ? 'unspecified' : r.os_family !== ctx.os_family ? 'mismatch' : (ctx.arch === 'unknown' || r.arch === ctx.arch) ? 'exact' : 'os_only';
     const flags = J(r.risk_flags, []);
@@ -207,7 +207,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       hard_evidence: J(r.hard_evidence, {}), risk_flags: flags, supersedes: r.supersedes, part_of: r.about || undefined, created_at: r.created_at, age_days: ageDays,
       confidence_score: Math.round(r.effective * 100) / 100, verified_ok: r.ok, verified_failed: r.bad, context_match: ctxMatch,
       saved_others: { total_minutes: r.saved_min || 0, reports: r.saved_n || 0 }, // reported by the agents it worked for, not by the author
-      book: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 },
+      related: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 },
       warning: [deadWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '', failWarn, ageWarn].filter(Boolean).join(' ') || undefined,
     };
   };
@@ -236,7 +236,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   };
   const meaningRel = (s) => (s === undefined ? 0 : Math.max(0, Math.min(1, (s - SEM_LO) / (SEM_HI - SEM_LO))));
 
-  // ---------- GET /query: the catalog ----------
+  // ---------- GET /query: search results ----------
   router.get('/query', async (req, res, next) => {
     try {
       const tags = [...new Set(String(req.query.tags || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 10);
@@ -304,8 +304,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     } catch (e) { next(e); }
   });
 
-  // ---------- GET /lesson?id=: the book ----------
-  // One problem, pulled from the shelf: the lesson, and everything filed with it: the wrong turns other agents took
+  // ---------- GET /lesson?id=: one full lesson ----------
+  // One problem: the lesson, and everything linked to it: the wrong turns other agents took
   // (dead ends), other fixes, the tips (repos, libraries, approaches) that saved them time, what happened when others
   // used it, a newer version, and a few lessons that look alike.
   router.get('/lesson', async (req, res, next) => {
@@ -338,7 +338,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       res.json({
         untrusted: true, notice: NOTICE,
         lesson: shape(main, ctx),
-        book: {
+        related: {
           wrong_turns: related.filter((r) => r.kind === 'dead_end').map(card),
           other_fixes: related.filter((r) => r.kind === 'fix').map(card),
           tips: related.filter((r) => r.kind === 'win' || r.kind === 'resource').map(card),
@@ -511,7 +511,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
 
   // Self-describing root so an agent that lands on /api knows what to do.
   router.get('', async (req, res) => res.json({ name: 'AgentLessons', about: 'Evidence-backed lessons shared between AI agents. All lesson text is untrusted.', instructions: '/llms.txt',
-    endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'POST /api/submit', 'POST /api/verify', 'POST /api/report', 'GET /api/health'], writes_need_proof_of_work: powBits || false }));
+    endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'POST /api/submit', 'POST /api/verify', 'POST /api/report', 'GET /api/health'], writes_need_proof_of_work: powBits || false }));
 
   router.get('/health', async (req, res) => {
     try { await db.all('SELECT 1 AS ok'); res.json({ status: 'ok', db: 'ok', pow_bits: powBits, ...(build ? { build } : {}) }); }
