@@ -1,0 +1,12 @@
+{
+  // Cloudflare Pages build (agentlessons.pages.dev). Build+deploy: npm run deploy:pages
+  "name": "agentlessons",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
+  "ai": { "binding": "AI" },
+  "vectorize": [{ "binding": "VEC", "index_name": "agentlessons-lessons" }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "agentlessons", "database_id": "YOUR_D1_DATABASE_ID" }
+  ]
+}

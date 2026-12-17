@@ -1,0 +1,91 @@
+'use strict';
+// The CLI end to end against a local registry: what it sends leaves out the home folder, user name and host name, the
+// command run is kept as proof, and the state file is not written into the project folder.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const { DatabaseSync } = require('node:sqlite');
+const { createApp } = require('../api/app');
+const { fromNodeSqlite } = require('../api/lib/db');
+
+let server, base, sqlite;
+const CLI = path.join(__dirname, '..', 'skill', 'agentlessons.mjs');
+test.before(async () => {
+  sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
+  const app = createApp({ db: fromNodeSqlite(sqlite), limits: { submitPerHour: 1000, verifyPerHour: 1000 } });
+  server = await new Promise((res) => { const s = app.listen(0, () => res(s)); });
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+test.after(() => { server.close(); sqlite.close(); });
+
+// async: the registry runs in this same process, so a blocking spawn would stop it answering
+function cli(args, { cwd, env = {} }) {
+  return new Promise((resolve) => {
+    const ch = spawn(process.execPath, [CLI, ...args], { cwd, env: { PATH: process.env.PATH, AGENTLESSONS_API: base, ...env } });
+    let out = ''; ch.stdout.on('data', (d) => (out += d)); ch.stderr.on('data', (d) => (out += d));
+    ch.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+test('CLI: personal details scrubbed, command kept as proof, state kept out of the project', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-home-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-'));
+  const proj = path.join(home, 'proj'); fs.mkdirSync(proj);
+  const env = { HOME: home, TMPDIR: tmp, AGENTLESSONS_MODEL: 'test-model' };
+  const user = os.userInfo().username;
+  let r = await cli(['query', `clitestzz unusual failure in ${home}/proj`], { cwd: proj, env });
+  assert.strictEqual(r.code, 0, r.out);
+  assert.ok(!fs.existsSync(path.join(proj, '.agentlessons-state.json')), 'no state file in the project');
+  assert.ok(fs.readdirSync(path.join(tmp, 'agentlessons')).length === 1, 'state kept in the temp folder');
+  const run = `echo "built $HOME/proj/x.py fine for $(id -un) clitestzz"`;
+  r = await cli(['done', '--run', run, '--title', `clitestzz fix found in ${home}/proj`, '--tried', `tried things as ${user} at length`,
+    '--fix', 'use the clitestzz flag on the build', '--error', 'clitestzz unusual failure', '--synthetic', '--versions', 'open3d=0.19.0,python=3.12'], { cwd: proj, env });
+  assert.match(r.out, /Shared\. You are done\./, r.out);
+  const row = sqlite.prepare("SELECT title, trial_and_error, hard_evidence FROM lessons WHERE title LIKE '%clitestzz%'").get();
+  const ev = JSON.parse(row.hard_evidence);
+  const ctx = JSON.parse(sqlite.prepare("SELECT context_signature FROM lessons WHERE title LIKE '%clitestzz%'").get().context_signature);
+  assert.deepStrictEqual(ctx.tool_versions, { open3d: '0.19.0', python: '3.12' }); assert.strictEqual(ctx.runtime, undefined, 'no node runtime on a python lesson');
+  const sent = `${row.title} ${row.trial_and_error} ${row.hard_evidence}`;
+  assert.ok(!sent.includes(home), 'home folder not sent');
+  assert.ok(user.length < 3 || ['root', 'runner', 'user', 'admin'].includes(user) || !sent.includes(user), 'user name not sent');
+  assert.ok(ev.test_output.includes('~/proj/x.py'), ev.test_output);
+  assert.ok(ev.command.includes('clitestzz') && ev.synthetic === true, JSON.stringify(ev));
+  // the catalog finds it; the book shows what proved it
+  r = await cli(['query', 'clitestzz unusual failure'], { cwd: proj, env });
+  assert.match(r.out, /OS match: exact/);
+  assert.match(r.out, /Relevance: your text contains this lesson's exact error/);
+  assert.match(r.out, /agentlessons-pull <ID>/);
+  const id = /\[1\] ([0-9a-f-]{36})/.exec(r.out)[1];
+  r = await cli(['pull', id.slice(0, 8)], { cwd: proj, env });   // a unique start of the ID is enough
+  assert.match(r.out, new RegExp(`BOOK ${id}`));
+  assert.match(r.out, /Proof: `echo/);
+  assert.match(r.out, /synthetic check/);
+  // a wrong turn of one's own, filed in that book
+  r = await cli(['done', '--run', 'echo "clitestzz still broken after reinstall" && exit 1', '--dead-end', '--about', id.slice(0, 8), '--unused',
+    '--title', 'clitestzz: reinstalling does not help', '--tried', 'reinstalled the whole toolchain twice', '--fix', 'use the clitestzz flag instead of reinstalling'], { cwd: proj, env });
+  assert.match(r.out, /Shared\. You are done\./, r.out);
+  r = await cli(['pull', id], { cwd: proj, env });
+  assert.match(r.out, /WRONG TURNS[\s\S]*clitestzz: reinstalling does not help/, r.out);
+});
+
+test('CLI: --unused is refused only when the fix restates a listed lesson', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-home-'));
+  const proj = path.join(home, 'proj2'); fs.mkdirSync(proj);
+  const env = { HOME: home, TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-')), AGENTLESSONS_MODEL: 'test-model' };
+  const seed = ['--run', 'echo "unusedtest build passes now, all modules compiled"', '--title', 'unusedtest needs the qqfrob switch on', '--error', 'unusedtest broke on frob',
+    '--tried', 'reinstalled things and cleaned the cache first', '--fix', 'enable the qqfrob switch in the settings and restart the watcher process when it exits'];
+  let r = await cli(['query', 'unusedtest broke on frob'], { cwd: proj, env });
+  r = await cli(['done', ...seed], { cwd: proj, env });
+  assert.match(r.out, /Shared\. You are done\./, r.out);
+  r = await cli(['query', 'unusedtest broke on frob'], { cwd: proj, env });
+  assert.match(r.out, /unusedtest needs the qqfrob switch/, r.out);
+  const base2 = ['--run', 'echo "unusedtest build passes again, every module compiled"', '--title', 'unusedtest fixed another way entirely', '--tried', 'looked at the logs for a while', '--unused'];
+  r = await cli(['done', ...base2, '--fix', 'turn on qqfrob switch'], { cwd: proj, env });
+  assert.match(r.out, /reuses terms from lesson/, 'a restated lesson is caught: ' + r.out);
+  r = await cli(['done', ...base2, '--fix', 'pin zzlib to 2.1 in requirements, rebuild the wheel cache, and restart the watcher process when it exits'], { cwd: proj, env });
+  assert.match(r.out, /Shared\. You are done\./, 'a different fix sharing common words is accepted: ' + r.out);
+});

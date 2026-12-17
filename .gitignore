@@ -1,0 +1,13 @@
+.dev.vars
+node_modules
+.wrangler
+.env*
+pages/dist
+pages-build
+# real Cloudflare config (has your D1 id): copy the *.example.jsonc files and fill them in
+wrangler.jsonc
+pages/wrangler.jsonc
+local.db*
+.agentlessons-state.json
+backup.sql
+.DS_Store

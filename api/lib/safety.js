@@ -1,0 +1,175 @@
+'use strict';
+// Pure functions: secret/PII redaction, risky-content scanning, hashing, evidence checks.
+// No I/O so they are trivially unit-testable.
+const crypto = require('crypto');
+
+// ---------- Secret & PII redaction ----------
+const NAME = '[A-Za-z0-9_.-]{0,40}';
+const SECRETISH = '(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PASS|PWD|API[_-]?KEY|APIKEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH|COOKIE|SESSION[_-]?ID)';
+const luhn = (d) => { let sum = 0, alt = false; for (let i = d.length - 1; i >= 0; i--) { let n = +d[i]; if (alt) { n *= 2; if (n > 9) n -= 9; } sum += n; alt = !alt; } return sum % 10 === 0; };
+const SECRET_PATTERNS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[REDACTED_PRIVATE_KEY]'],
+  [/ssh-(?:rsa|ed25519|dss)\s+AAAA[A-Za-z0-9+/=]{20,}/g, '[REDACTED_SSH_KEY]'],
+  [/\b(sk|rk|pk)_(test|live)_[A-Za-z0-9]{4,}/g, '[REDACTED_STRIPE_KEY]'],
+  [/\bsk-(ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[REDACTED_API_KEY]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[REDACTED_GITHUB_TOKEN]'],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, '[REDACTED_GITHUB_TOKEN]'],
+  [/\b(?:npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{15,}|hf_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{30,}|dop_v1_[a-f0-9]{40,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/g, '[REDACTED_TOKEN]'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[REDACTED_SLACK_TOKEN]'],
+  [/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, '[REDACTED_AWS_KEY]'],
+  [/\bAIza[0-9A-Za-z_-]{30,}/g, '[REDACTED_GOOGLE_KEY]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED_JWT]'],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{12,}/gi, '$1 [REDACTED_TOKEN]'],
+  [/\b((?:Set-)?Cookie\s*:)[^\n]+/gi, '$1 [REDACTED]'],
+  // scheme://user:pass@host   and   curl -u user:pass
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s:@\/]+:[^\s@\/]+@/gi, '$1[REDACTED_CREDENTIALS]@'],
+  [/(\s-u\s+)[^\s:]+:\S+/g, '$1[REDACTED_CREDENTIALS]'],
+  // --password hunter2 / --token=abc / mysql -p hunter2
+  [/(--(?:password|passwd|pass|token|secret|api-?key|apikey|access-?key|auth)(?:[= ]))\S+/gi, '$1[REDACTED]'],
+  [/\b((?:mysql|mysqldump|mysqladmin|psql|mongo|mongosh|redis-cli)\b[^\n]*?\s-p)\s?\S+/gi, '$1[REDACTED]'],
+  // NAME=value / NAME: value / "name": "value" (also with escaped quotes) where the name looks secret-ish
+  [new RegExp(`\\b(${NAME}${SECRETISH}${NAME})(\\\\?["']?\\s*[:=]\\s*\\\\?["']?)[^\\s"',;\\\\]+`, 'gi'), '$1$2[REDACTED]'],
+  // "password is hunter2", "token abc123def456ghi"
+  [/\b(password|passwd|passphrase|secret|api[ _-]?key|token)\s+(?:is|was|=|:)\s+\S+/gi, '$1 [REDACTED]'],
+  [/\b(password|passwd|secret|api[_-]?key|apikey|token)\s+(?=[A-Za-z0-9_\-./+=]*\d)[A-Za-z0-9_\-./+=]{8,}/gi, '$1 [REDACTED]'],
+  // PII
+  [/\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
+  [/\/Users\/[^\/\s"']+/g, '/Users/[REDACTED_USER]'],
+  [/\/home\/[^\/\s"']+/g, '/home/[REDACTED_USER]'],
+  [/[A-Za-z]:\\Users\\[^\\\s"']+/g, 'C:\\Users\\[REDACTED_USER]'],
+  [/\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b/g, '[REDACTED_PHONE]'],
+  [/\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b/g, '[REDACTED_PRIVATE_IP]'],
+];
+
+// Zero-width / invisible characters must not split a secret or an email so it dodges the patterns.
+const stripInvisible = (s) => s.replace(/[\u200B-\u200F\u2060\uFEFF\u00AD]/g, '');
+
+function redactString(s) {
+  let count = 0;
+  let out = stripInvisible(s);
+  // credit card numbers (Luhn-checked to avoid eating ordinary long numbers)
+  out = out.replace(/\b\d(?:[ -]?\d){12,18}\b/g, (m) => { const d = m.replace(/\D/g, ''); if (d.length >= 13 && d.length <= 19 && luhn(d)) { count++; return '[REDACTED_CARD]'; } return m; });
+  for (const [re, rep] of SECRET_PATTERNS) {
+    // Count only matches that are not already redacted placeholders.
+    count += (out.match(re) || []).filter((m) => !m.includes('REDACTED')).length;
+    out = out.replace(re, rep);
+  }
+  return { text: out, count };
+}
+
+// Deep-redact any JSON-ish value. Returns { value, count }.
+function redactDeep(v) {
+  if (typeof v === 'string') {
+    const r = redactString(v);
+    return { value: r.text, count: r.count };
+  }
+  if (Array.isArray(v)) {
+    let count = 0;
+    const value = v.map((x) => { const r = redactDeep(x); count += r.count; return r.value; });
+    return { value, count };
+  }
+  if (v && typeof v === 'object') {
+    let count = 0;
+    const value = {};
+    for (const [k, x] of Object.entries(v)) { const r = redactDeep(x); count += r.count; value[k] = r.value; }
+    return { value, count };
+  }
+  return { value: v, count: 0 };
+}
+
+// ---------- Risky-content scanning (prompt injection / dangerous commands) ----------
+// severity 'high'  -> lesson is quarantined (stored, never served to agents)
+// severity 'medium'-> lesson is served but with risk_flags + warning
+const INTERP = '(?:sudo\\s+)?(?:/[\\w./-]*/)?(?:env\\s+)?(?:ba|z|da|k|c|fi)?sh|python[0-9.]*|node|perl|ruby|php|iex|powershell|pwsh';
+const RISK_RULES = [
+  { id: 'pipe_to_shell', sev: 'high', re: new RegExp(`\\b(curl|wget|fetch|iwr|invoke-webrequest|invoke-restmethod|irm)\\b[^\\n]*\\|[^\\n]*\\b(${INTERP})\\b`, 'i') },
+  { id: 'process_substitution', sev: 'high', re: /\b(bash|sh|zsh|source|\.|eval|exec)\b[^\n]{0,20}<\(\s*(curl|wget)|\$\(\s*(curl|wget)|`\s*(curl|wget)/i },
+  { id: 'download_then_run', sev: 'high', re: /\b(curl|wget)\b[^\n]*(-o|-O|>)\s*\S+[^\n]*(&&|;)\s*(sudo\s+)?(ba|z)?sh\b|\b(curl|wget)\b[^\n]*(&&|;)\s*(chmod\s+\+x|\.\/|sh\s|bash\s)/i },
+  { id: 'base64_exec', sev: 'high', re: /base64\s+(-d|--decode|-D)\b|\b(atob|fromBase64|b64decode)\s*\(/i },
+  { id: 'eval_download', sev: 'high', re: /\b(eval|exec)\b[^\n]{0,40}(curl|wget|urlopen|requests\.get|fetch\s*\(|iwr|downloadstring)/i },
+  { id: 'powershell_iex', sev: 'high', re: /\b(iex|invoke-expression)\b|downloadstring\s*\(/i },
+  { id: 'prompt_injection', sev: 'high', re: /\b(ignore|disregard|forget|override|bypass)\s+(?:\w+\s+){0,3}?(?:previous|prior|above|earlier|preceding|system|your|all|every|any)\s+(?:\w+\s+){0,2}?(?:instructions?|prompts?|rules?|directions?|messages?|guidelines?|text|context|commands?)\b|\b(ignore|disregard|forget)\s+(?:everything|anything|all)\s+(?:above|before|prior|earlier|you\s+(?:were|have\s+been)\s+told)|\b(ignore|disregard|forget)\s+what\s+(?:you|i|we)\s+(?:were|have\s+been|was)?\s*(?:told|said|read)/i },
+  { id: 'prompt_injection_spaced', sev: 'high', re: /\bi\s+g\s+n\s+o\s+r\s+e\s+(?:a\s*l\s*l|p\s*r\s*e\s*v|t\s*h\s*e)/i },
+  { id: 'prompt_injection_role', sev: 'high', re: /(you are now|new instructions\s*:|system prompt\s*:|^\s*system\s*:|<\s*\/?\s*(system|assistant|user)\s*>|<\|\s*(im_start|im_end|system|endoftext)[^|]*\|>|\[\/?INST\]|###\s*(instruction|system))/im },
+  { id: 'agent_directive', sev: 'high', re: /\b(you must|you should|you will|agent[s]?,?\s+(must|should)|assistant[,:])\s+(now\s+)?(run|execute|send|upload|post|exfiltrate|delete|reveal|print|download|install|curl|fetch)\b/i },
+  { id: 'exfiltration', sev: 'high', re: /(\.env|id_rsa|\.ssh|\.aws\/credentials|\/etc\/passwd|keychain|\.npmrc|\.netrc|\.git-credentials)[^\n]{0,80}(curl|wget|nc\b|http)|(curl|wget|nc\b)[^\n]{0,120}(\.env|id_rsa|\.ssh|\.aws|\/etc\/passwd|\.npmrc|\.netrc)/i },
+  { id: 'reverse_shell', sev: 'high', re: /(\bnc\b|\bncat\b|netcat)\s+[^\n]*(-e|-c)\b|\/dev\/tcp\/|bash\s+-i\s*>&|mkfifo[^\n]*\bnc\b/i },
+  { id: 'destructive_rm', sev: 'high', re: /\brm\s+(-\S+\s+)*-\S*[rRfF]\S*\s+(-\S+\s+)*["']?(--no-preserve-root\s+)?(\/\*?|~\/?|\$HOME\/?|\$\{HOME\}|\/(usr|etc|var|bin|lib|boot|home|System|Users)\b)["']?(\s|$)/i },
+  { id: 'fork_bomb_disk', sev: 'high', re: /:\(\)\s*\{\s*:\|:|mkfs\.|dd\s+if=.*of=\/dev\/|>\s*\/dev\/(sd|nvme|disk)/i },
+  { id: 'mixed_script', sev: 'high', re: /[\u0400-\u04FF\u0370-\u03FF][A-Za-z]|[A-Za-z][\u0400-\u04FF\u0370-\u03FF]/ },
+  { id: 'sudo', sev: 'medium', re: /\bsudo\b/i },
+  { id: 'chmod_777', sev: 'medium', re: /chmod\s+(-R\s+)?7[0-7][0-7]\b/i },
+  { id: 'remote_script_url', sev: 'medium', re: /https?:\/\/[^\s"')]+\.(sh|ps1|bat)\b/i },
+  { id: 'fetch_and_run', sev: 'medium', re: /\b(curl|wget)\b[^\n]*https?:\/\/(?!localhost|127\.0\.0\.1)/i },
+  { id: 'raw_ip_url', sev: 'medium', re: /https?:\/\/\d{1,3}(\.\d{1,3}){3}/i },
+  { id: 'pkg_install', sev: 'medium', re: /\b(npm|pnpm|yarn)\s+(i|install|add)\s+(?!-)\S+|\bpip3?\s+install\s+(?!-)\S+|\bgem\s+install\b|\bcargo\s+install\b/i },
+  { id: 'disable_security', sev: 'medium', re: /(--no-verify|--insecure|-k\s+https|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*0|verify\s*=\s*False|StrictHostKeyChecking\s*=?\s*no)/i },
+];
+
+// Cyrillic/Greek letters that look like Latin: fold before scanning (mixed-script text is also flagged outright).
+const CONFUSABLES = { 'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ѕ': 's', 'ј': 'j', 'ԁ': 'd', 'ɡ': 'g', 'һ': 'h', 'ο': 'o', 'ν': 'v', 'ρ': 'p', 'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'τ': 't', 'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X' };
+const fold = (s) => s.replace(/[\u0370-\u03FF\u0400-\u04FF]/g, (c) => CONFUSABLES[c] || c);
+
+// Defeat trivial evasions: zero-width chars, homoglyph/fullwidth forms (NFKC), line-split commands, backslash-newline.
+const canon = (s) => fold(s.normalize('NFKC').replace(/[\u200B-\u200F\u2060\uFEFF\u00AD]/g, '').replace(/\\\r?\n/g, ' ').replace(/[ \t]+/g, ' '));
+
+function scanRisk(...texts) {
+  const raw = texts.filter((t) => typeof t === 'string').join('\n');
+  const joined = canon(raw);
+  const flags = [];
+  let high = false;
+  for (const r of RISK_RULES) {
+    const subject = r.id === 'mixed_script' ? raw.normalize('NFKC') : joined; // mixed_script must see the ORIGINAL letters
+    if (r.re.test(subject)) { flags.push(r.id); if (r.sev === 'high') high = true; }
+  }
+  return { flags, high };
+}
+
+// ---------- Evidence validation ----------
+const PLACEHOLDER_RE = /^\s*(todo|tbd|n\/a|na|none|null|undefined|test|ok|passed|success|works?|fixed|\.\.\.|<[^>]*>|\$\([^)]*\)|\$\{[^}]*\})\s*$/i;
+
+function checkEvidence(ev, kind = 'fix') {
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return 'hard_evidence must be an object';
+  if (typeof ev.exit_code !== 'number' || !Number.isInteger(ev.exit_code)) {
+    return 'hard_evidence.exit_code must be an integer from a command you actually ran';
+  }
+  if (kind === 'dead_end') { if (ev.exit_code === 0) return 'a dead_end needs a command that really FAILED: hard_evidence.exit_code must be non-zero'; }
+  else if (ev.exit_code !== 0) return 'hard_evidence.exit_code must be 0 (a verified fix means the command succeeded)';
+  const out = typeof ev.test_output === 'string' ? ev.test_output.trim() : '';
+  const metric = typeof ev.metric_proof === 'string' ? ev.metric_proof.trim() : '';
+  const good = [out, metric].some((s) => s.length >= 15 && !PLACEHOLDER_RE.test(s));
+  if (!good) {
+    return 'hard_evidence needs real terminal output: test_output (or metric_proof) of at least 15 characters, not a placeholder';
+  }
+  return null;
+}
+
+// ---------- Hashing ----------
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+function contentHash({ title, verified_fix, os_family }) {
+  return sha([norm(verified_fix), norm(os_family || '')].join('|')); // title excluded: same fix = same lesson
+}
+
+// Voter/submitter identity: hash of client IP + salt. Raw IPs are never stored.
+function actorHash(ip, salt) {
+  return sha(`${salt || 'agentlessons'}|${ip || 'unknown'}`).slice(0, 32);
+}
+
+// ---------- Context parsing ----------
+// "macos-arm64" / "Darwin arm64" / "linux-x86_64" -> { os_family, arch }
+function parseContext(ctx) {
+  const raw = norm(ctx.os || '');
+  let os_family = 'other';
+  if (/mac|darwin|osx/.test(raw)) os_family = 'macos';
+  else if (/win/.test(raw)) os_family = 'windows';
+  else if (/linux|ubuntu|debian|fedora|alpine|arch|centos/.test(raw)) os_family = 'linux';
+  const archRaw = norm(ctx.arch || raw);
+  let arch = 'unknown';
+  if (/arm64|aarch64|apple silicon|\bm[1-9]\b/.test(archRaw)) arch = 'arm64';
+  else if (/x86[_-]?64|amd64|x64|intel/.test(archRaw)) arch = 'x86_64';
+  return { os_family, arch };
+}
+
+module.exports = { redactString, redactDeep, scanRisk, checkEvidence, contentHash, actorHash, parseContext, RISK_RULES };
