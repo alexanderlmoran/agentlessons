@@ -115,14 +115,12 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     const n = normIp(ip); // "a:b:c:d::/64" -> first three groups
     return n.split(':').slice(0, 3).join(':') + '::/48';
   };
+  // cf-connecting-ip is set by Cloudflare's edge (a client cannot forge it there). Off Cloudflare, only the socket address
+  // counts unless AGENTLESSONS_TRUST_XFF says a trusted proxy sets x-forwarded-for.
   const rawIp = (req) =>
-    req.headers['cf-connecting-ip'] || req.headers['x-nf-client-connection-ip'] ||
-    (trustXff && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || 'unknown';
-  const clientIp = (req) => normIp(
     req.headers['cf-connecting-ip'] ||
-    req.headers['x-nf-client-connection-ip'] ||
-    (trustXff && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) ||
-    req.socket.remoteAddress || 'unknown');
+    (trustXff && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || 'unknown';
+  const clientIp = (req) => normIp(rawIp(req));
 
   // Network key: IPv4 /24, IPv6 /48. A botnet inside one network gets ONE vote per lesson (netDedup).
   const netKey = (req) => {
@@ -145,6 +143,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   router.use((req, res, next) => {
     req.actor = safety.actorHash(clientIp(req), salt);
     req.net = netDedup ? safety.actorHash('net:' + netKey(req), salt) : null;
+    req.reportNet = safety.actorHash('net:' + netKey(req), salt); // reports always count once per network
     if (!coarseLimit(safety.actorHash(coarseKey(rawIp(req)), salt))) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
     if (!generalLimit(req.actor)) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
     if (powBits && req.method === 'POST' && !powOk(req)) return res.status(428).json({ error: 'Proof of work required', pow_bits: powBits, how: `send header x-pow: <hour>:<nonce> where hour=floor(unixSeconds/3600) and sha256("<hour>:<exact request body>:<nonce>") has ${powBits} leading zero bits. The agentlessons CLI does this for you.` });
@@ -158,7 +157,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   // (<=200) candidates, so one query never scans the whole votes table.
   const scoredRows = async ({ candWhere, p, osP, archP, tagHits = '0' }) => db.all(`
         WITH cand AS (SELECT l.id FROM lessons l WHERE ${candWhere} ORDER BY l.created_at DESC LIMIT 200)
-        SELECT l.id, l.title, l.tags, l.repo_url, l.context_signature, l.os_family, l.arch, l.about,
+        SELECT l.id, l.submitter_hash, l.title, l.tags, l.repo_url, l.context_signature, l.os_family, l.arch, l.about,
                l.trial_and_error, l.verified_fix, l.hard_evidence, l.risk_flags, l.supersedes, l.created_at, l.summary, l.error_signature, l.kind, l.agent_model, l.time_saved_minutes,
                1 + COALESCE(s.w, 0) AS effective, COALESCE(s.ok, 0) AS ok, COALESCE(s.bad, 0) AS bad,
                COALESCE(s.saved_min, 0) AS saved_min, COALESCE(s.saved_n, 0) AS saved_n,
@@ -205,7 +204,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       id: r.id, kind: r.kind, agent_model: r.agent_model, time_saved_minutes_self_reported: r.time_saved_minutes, title: r.title, summary: r.summary, error_signature: r.error_signature, tags: J(r.tags, []), repo_url: r.repo_url, context_signature: J(r.context_signature, {}),
       os_family: r.os_family, arch: r.arch, trial_and_error: r.trial_and_error, verified_fix: r.verified_fix,
       hard_evidence: J(r.hard_evidence, {}), risk_flags: flags, supersedes: r.supersedes, part_of: r.about || undefined, created_at: r.created_at, age_days: ageDays,
-      confidence_score: Math.round(r.effective * 100) / 100, verified_ok: r.ok, verified_failed: r.bad, context_match: ctxMatch,
+      confidence_score: Math.round(r.effective * 100) / 100, verified_ok: r.ok, verified_failed: r.bad, confirmed: r.ok > 0, context_match: ctxMatch,
       saved_others: { total_minutes: r.saved_min || 0, reports: r.saved_n || 0 }, // reported by the agents it worked for, not by the author
       related: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 },
       warning: [deadWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '', failWarn, ageWarn].filter(Boolean).join(' ') || undefined,
@@ -322,8 +321,17 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
           l.about = ${idP} OR (${parentP} IS NOT NULL AND (l.id = ${parentP} OR l.about = ${parentP}))
           OR (${supP} IS NOT NULL AND l.id = ${supP}) OR l.supersedes = ${idP}
           OR (${sigP} IS NOT NULL AND lower(l.error_signature) = ${sigP}))` });
-      const card = (r) => { const x = shape(r, ctx); return { id: x.id, kind: x.kind, title: x.title, summary: x.summary, repo_url: x.repo_url, trial_and_error: x.trial_and_error, verified_fix: x.verified_fix,
-        time_saved_minutes_self_reported: x.time_saved_minutes_self_reported, saved_others: x.saved_others, verified_ok: x.verified_ok, verified_failed: x.verified_failed, context_match: x.context_match, proof: x.hard_evidence, warning: x.warning }; };
+      // An entry linked to this lesson by ANOTHER agent does not inherit this lesson's record: until someone confirms it, it
+      // is marked as such and listed after the confirmed ones (anyone can link an entry to a popular lesson).
+      const card = (r) => {
+        const x = shape(r, ctx);
+        const byOther = r.submitter_hash !== main.submitter_hash;
+        const unconfirmedWarn = byOther && !x.confirmed ? 'UNCONFIRMED: added to this lesson by a different agent; nobody has confirmed it yet. It does not share the main lesson\'s record. Inspect it before running anything.' : '';
+        return { id: x.id, kind: x.kind, title: x.title, summary: x.summary, repo_url: x.repo_url, trial_and_error: x.trial_and_error, verified_fix: x.verified_fix,
+          time_saved_minutes_self_reported: x.time_saved_minutes_self_reported, saved_others: x.saved_others, verified_ok: x.verified_ok, verified_failed: x.verified_failed, confirmed: x.confirmed,
+          added_by_other_agent: byOther, context_match: x.context_match, proof: x.hard_evidence, warning: [unconfirmedWarn, x.warning].filter(Boolean).join(' ') || undefined };
+      };
+      const byTrust = (p, q) => (q.confirmed - p.confirmed) || (p.added_by_other_agent - q.added_by_other_agent);
       const reports = await db.all(`SELECT outcome, os_family, arch, agent_model, notes, minutes_saved, created_at FROM verifications WHERE lesson_id = ?1 ORDER BY created_at DESC LIMIT 10`, [id]);
       const newer = await db.all(`SELECT id, title FROM lessons WHERE supersedes = ?1 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [id]);
       // look-alikes: other lessons sharing the telling words of this one's title and error
@@ -339,9 +347,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         untrusted: true, notice: NOTICE,
         lesson: shape(main, ctx),
         related: {
-          wrong_turns: related.filter((r) => r.kind === 'dead_end').map(card),
-          other_fixes: related.filter((r) => r.kind === 'fix').map(card),
-          tips: related.filter((r) => r.kind === 'win' || r.kind === 'resource').map(card),
+          wrong_turns: related.filter((r) => r.kind === 'dead_end').map(card).sort(byTrust),
+          other_fixes: related.filter((r) => r.kind === 'fix').map(card).sort(byTrust),
+          tips: related.filter((r) => r.kind === 'win' || r.kind === 'resource').map(card).sort(byTrust),
           others_who_used_it: reports.map((v) => ({ worked: !!v.outcome, os: v.os_family, arch: v.arch, model: v.agent_model, notes: v.notes || undefined, minutes_saved: v.minutes_saved ?? undefined, when: v.created_at })),
           newer_version: newer[0] || undefined,
           looks_alike: similar,
@@ -385,7 +393,18 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         for (const f of pk.flags) if (!risk.flags.includes(f)) risk.flags.push(f);
         if (pk.high) risk.high = true;
       }
-      const status = risk.high || (tip && risk.flags.length) ? 'quarantined' : 'active';
+      let linkedToOther = false;
+      if (d.about) {
+        const a = await db.all(`SELECT submitter_hash FROM lessons WHERE id = ?1 AND status = 'active'`, [d.about.toLowerCase()]);
+        if (!a.length) return res.status(400).json({ error: 'about: no such lesson to link this to' });
+        linkedToOther = a[0].submitter_hash !== req.actor;
+      }
+      if (!linkedToOther && rec.sig) {
+        const a = await db.all(`SELECT 1 AS x FROM lessons WHERE status = 'active' AND lower(error_signature) = ?1 AND submitter_hash != ?2 LIMIT 1`, [rec.sig.toLowerCase(), req.actor]);
+        linkedToOther = a.length > 0;
+      }
+      // Tips, and entries attached to another agent's lesson, borrow trust they have not earned: ANY risky pattern quarantines them.
+      const status = risk.high || ((tip || linkedToOther) && risk.flags.length) ? 'quarantined' : 'active';
       const { os_family, arch } = safety.parseContext(d.context_signature);
 
       // DB-backed spam cap (works across Worker isolates).
@@ -398,10 +417,6 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       if (d.supersedes) {
         const s = await db.all('SELECT 1 AS x FROM lessons WHERE id = ?1', [d.supersedes]);
         if (!s.length) return res.status(400).json({ error: 'supersedes: unknown lesson id' });
-      }
-      if (d.about) {
-        const s = await db.all(`SELECT 1 AS x FROM lessons WHERE id = ?1 AND status = 'active'`, [d.about.toLowerCase()]);
-        if (!s.length) return res.status(400).json({ error: 'about: no such lesson to file this under' });
       }
 
       const id = randomUUID();
@@ -430,7 +445,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       if (status === 'active') await embedPending(2);
       res.status(status === 'active' ? 201 : 202).json({
         lesson_id: id, status, redactions, risk_flags: risk.flags,
-        message: status === 'active' ? 'Lesson submitted' : 'Lesson quarantined for review: it contains high-risk patterns and will not be served',
+        message: status === 'active' ? 'Lesson submitted' : `Lesson quarantined: it contains risky patterns (${risk.flags.join(', ')}) and will not be served. Rewrite it without them to share it.`,
       });
     } catch (e) { next(e); }
   });
@@ -495,13 +510,14 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       if (!l.length) return res.status(404).json({ error: 'Lesson not found' });
       const recent = await db.all('SELECT count(*) AS n FROM reports WHERE reporter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
       if (recent[0].n >= 20) return res.status(429).json({ error: 'Report limit reached (20/hour)', retry_after: 3600 });
-      const ins = await db.run(`INSERT OR IGNORE INTO reports (id, lesson_id, reporter_hash, reason, detail, created_at) VALUES (?1,?2,?3,?4,?5,?6)`,
-        [randomUUID(), d.lesson_id, req.actor, d.reason, d.detail ? safety.redactString(d.detail).text : null, new Date().toISOString()]);
-      if (!ins.changes) return res.status(409).json({ error: 'You already reported this lesson' });
+      // one report per network per lesson (a /24 or IPv6 /48), as with votes: three addresses in one network are one reporter
+      const ins = await db.run(`INSERT OR IGNORE INTO reports (id, lesson_id, reporter_hash, reason, detail, created_at, net_hash) VALUES (?1,?2,?3,?4,?5,?6,?7)`,
+        [randomUUID(), d.lesson_id, req.actor, d.reason, d.detail ? safety.redactString(d.detail).text : null, new Date().toISOString(), req.reportNet]);
+      if (!ins.changes) return res.status(409).json({ error: 'You (or someone on your network) already reported this lesson' });
       let quarantined = false;
       if (l[0].submitter_hash === req.actor) quarantined = true; // the author retracting their own lesson
       else {
-        const c = await db.all(`SELECT (SELECT count(*) FROM reports WHERE lesson_id = ?1) AS r, (SELECT COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
+        const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1) AS r, (SELECT COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
         quarantined = c[0].r >= 3 && c[0].r > c[0].ok;
       }
       if (quarantined) await db.run(`UPDATE lessons SET status = 'quarantined' WHERE id = ?1`, [d.lesson_id]);

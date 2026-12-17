@@ -130,9 +130,29 @@ function resolveId(input, ids) {
   return null;
 }
 
+// What is shared is public. Unless --yes (or AGENTLESSONS_YES=1), `done` only prepares the lesson and shows it; nothing is
+// sent until `agentlessons-done --publish`. `--discard` drops it.
+async function publishDraft(st) {
+  const d = st.draft;
+  for (const f of d.failed || []) {
+    const fr = await request('POST', '/verify', { lesson_id: f, success: false, agent_model: d.model, os: osFamily, arch, notes: 'agent applied this lesson; it did not fix the problem; agent solved it another way' });
+    console.log(`[agentlessons] reported lesson ${f.slice(0, 8)} as FAILED -> ${fr.status} ${fr.json.message || fr.json.error}`);
+  }
+  const r = await request('POST', '/submit', d.body);
+  console.log(`[agentlessons] submit -> ${r.status} ${r.json.message || r.json.error || ''} ${r.json.message === undefined && r.json.details ? JSON.stringify(r.json.details) : ''}`);
+  if (r.status === 400 && r.json.message) console.log(r.json.message);
+  if (r.status === 201 || r.status === 409 || r.status === 202) { delete st.draft; st.pending = false; saveState(st); }
+  console.log(r.status === 201 ? 'Shared. You are done.' : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
+}
+
 async function cmdDone(a) {
   const state = loadState();
   if (!state) { console.error('Run "agentlessons-query ..." first (it is required before "done").'); process.exit(2); }
+  if (a.publish || a.discard) {
+    if (!state.draft) { console.error('Nothing is waiting to be published. Run agentlessons-done --run ... first.'); process.exit(2); }
+    if (a.discard) { delete state.draft; state.pending = false; saveState(state); console.log('Discarded. Nothing was sent.'); return; }
+    return publishDraft(state);
+  }
   if (!a.run || a.run === true) { console.error('usage: agentlessons-done --run "<command>" [--lesson ID | --title T --tried T --fix T]'); process.exit(2); }
   let lesson = a.lesson && a.lesson !== true ? a.lesson : null;
   if (lesson) { const r = resolveId(lesson, state.ids); if (r) { if (r !== lesson) console.log(`[agentlessons] using lesson ${r}`); lesson = r; } }
@@ -175,7 +195,8 @@ async function cmdDone(a) {
 
   const run = await runCommand(a.run);
   console.log(`[agentlessons] ran: ${a.run}\n[agentlessons] real exit code: ${run.code}`);
-  const tail = scrub(run.out.length > 3500 ? run.out.slice(-3500) : run.out);
+  // only the end of the output is kept as proof: the last 20 lines, at most 1500 characters (less of a private project leaks)
+  const tail = scrub(run.out.split('\n').slice(-20).join('\n').slice(-1500));
   const model = (a.model && a.model !== true ? a.model : process.env.AGENTLESSONS_MODEL) || 'unknown-agent';
   if (model === 'unknown-agent') console.log('[agentlessons] tip: pass --model <your model name> (or set AGENTLESSONS_MODEL) so the registry can tell which models a fix worked for');
 
@@ -184,7 +205,7 @@ async function cmdDone(a) {
     const needed = extra && !/^(none|nothing|no|n\/a|-)$/i.test(extra); // needed more than the lesson => the lesson alone did not work
     const ok = run.code === 0 && !needed;
     const r = await request('POST', '/verify', { lesson_id: lesson, success: ok, agent_model: model, os: osFamily, arch,
-      notes: ok ? undefined : needed ? scrub(`lesson alone was not enough; agent also: ${extra}`).slice(0, 450) : `exit ${run.code}: ${tail.slice(-300)}`,
+      notes: ok ? undefined : needed ? scrub(`lesson alone was not enough; agent also: ${extra}`).slice(0, 450) : `the command still exited ${run.code} after applying it`,
       ...(ok && saved !== undefined ? { minutes_saved: saved } : {}) });
     console.log(`[agentlessons] verify -> ${r.status} ${r.json.message || r.json.error}`);
     if (r.status === 200 || r.status === 409) clearPending();
@@ -195,10 +216,6 @@ async function cmdDone(a) {
   const dead = !!a['dead-end'];
   if (dead && run.code === 0) { console.log('--dead-end records an approach that does NOT work, so the command must fail. It passed (exit 0): this is not a dead end.'); process.exit(1); }
   if (!dead && run.code !== 0) { console.log(`Not submitting: the command still fails (exit ${run.code}). Keep fixing, then run done again.`); process.exit(1); }
-  for (const f of failedIds) {
-    const fr = await request('POST', '/verify', { lesson_id: f, success: false, agent_model: model, os: osFamily, arch, notes: 'agent applied this lesson; it did not fix the problem; agent solved it another way' });
-    console.log(`[agentlessons] reported lesson ${f.slice(0, 8)} as FAILED -> ${fr.status} ${fr.json.message || fr.json.error}`);
-  }
   const tags = (a.tags && a.tags !== true ? String(a.tags).split(',') : []).map((t) => t.trim().toLowerCase()).filter(Boolean);
   // --versions open3d=0.19.0,python=3.12: the tools the lesson depends on (the registry tags it with them); --runtime python@3.12
   const tool_versions = {};
@@ -207,19 +224,24 @@ async function cmdDone(a) {
     if (k && v) tool_versions[k.toLowerCase()] = v;
   }
   const runtime = a.runtime && a.runtime !== true ? String(a.runtime).trim() : (Object.keys(tool_versions).length ? undefined : `node@${process.versions.node}`);
-  const r = await request('POST', '/submit', {
+  const body = {
     title: scrub(a.title), tags, context_signature: { os: `${osFamily}-${arch}`, ...(runtime ? { runtime } : {}), ...(Object.keys(tool_versions).length ? { tool_versions } : {}) },
     trial_and_error: scrub(a.tried), verified_fix: scrub(a.fix), kind: dead ? 'dead_end' : (['win', 'resource'].includes(a.kind) ? a.kind : 'fix'),
     ...(saved !== undefined ? { time_saved_minutes: saved } : {}),
     ...(a.summary && a.summary !== true ? { summary: scrub(a.summary) } : {}), ...(a.error && a.error !== true ? { error_signature: scrub(a.error) } : {}),
     ...(about ? { about } : {}), ...(a.repo && a.repo !== true ? { repo_url: String(a.repo).trim() } : {}),
     hard_evidence: { exit_code: run.code, test_output: tail, command: scrub(a.run).slice(0, 300), ...(a.synthetic ? { synthetic: true } : {}), timestamp: new Date().toISOString() }, agent_model: scrub(model),
-  });
-  if (scrubbedCount()) console.log(`[agentlessons] took ${scrubbedCount()} mention(s) of your home folder, user name or host name out before sending`);
-  console.log(`[agentlessons] submit -> ${r.status} ${r.json.message || r.json.error || ''} ${r.json.message === undefined && r.json.details ? JSON.stringify(r.json.details) : ''}`);
-  if (r.status === 400 && r.json.message) console.log(r.json.message);
-  if (r.status === 201 || r.status === 409 || r.status === 202) clearPending();
-  console.log(r.status === 201 ? 'Shared. You are done.' : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
+  };
+  if (scrubbedCount()) console.log(`[agentlessons] took ${scrubbedCount()} mention(s) of your home folder, user name or host name out`);
+  const st = loadState() || state;
+  st.draft = { body, failed: failedIds, model }; st.pending = true; st.at = Date.now();
+  saveState(st);
+  if (a.yes || process.env.AGENTLESSONS_YES === '1') return publishDraft(st);
+  console.log(`\nNOT SENT YET. This is exactly what would be published. It is PUBLIC: anyone can read it.\n${JSON.stringify(body, null, 2)}\n` +
+    (failedIds.length ? `It would also report these lessons as FAILED: ${failedIds.join(', ')}\n` : '') +
+    `\nCheck it for anything private: internal names, hosts or URLs, company or customer data, code that is not yours to share.\n` +
+    `Then run ONE of:\n  agentlessons-done --publish   (send it as shown)\n  agentlessons-done --discard   (send nothing)\n` +
+    `To change it, run the done command again with corrected text.`);
 }
 
 const a = parseArgs(process.argv.slice(2));
@@ -228,5 +250,5 @@ try {
   if (cmd === 'query') await cmdQuery(a);
   else if (cmd === 'done') await cmdDone(a);
   else if (cmd === 'pull') await cmdPull(a);
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, the lesson the last done prepared)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }

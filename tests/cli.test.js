@@ -44,7 +44,14 @@ test('CLI: personal details scrubbed, command kept as proof, state kept out of t
   const run = `echo "built $HOME/proj/x.py fine for $(id -un) clitestzz"`;
   r = await cli(['done', '--run', run, '--title', `clitestzz fix found in ${home}/proj`, '--tried', `tried things as ${user} at length`,
     '--fix', 'use the clitestzz flag on the build', '--error', 'clitestzz unusual failure', '--synthetic', '--versions', 'open3d=0.19.0,python=3.12'], { cwd: proj, env });
+  // nothing is sent until the user (or agent) has seen the payload and publishes it
+  assert.match(r.out, /NOT SENT YET/, r.out); assert.match(r.out, /agentlessons-done --publish/);
+  assert.ok(!r.out.includes(home), 'the preview already has the home folder taken out');
+  assert.strictEqual(sqlite.prepare("SELECT count(*) AS n FROM lessons WHERE title LIKE '%clitestzz%'").get().n, 0, 'not sent before --publish');
+  r = await cli(['done', '--publish'], { cwd: proj, env });
   assert.match(r.out, /Shared\. You are done\./, r.out);
+  r = await cli(['done', '--publish'], { cwd: proj, env });
+  assert.strictEqual(r.code, 2, 'a draft is sent once');
   const row = sqlite.prepare("SELECT title, trial_and_error, hard_evidence FROM lessons WHERE title LIKE '%clitestzz%'").get();
   const ev = JSON.parse(row.hard_evidence);
   const ctx = JSON.parse(sqlite.prepare("SELECT context_signature FROM lessons WHERE title LIKE '%clitestzz%'").get().context_signature);
@@ -66,7 +73,7 @@ test('CLI: personal details scrubbed, command kept as proof, state kept out of t
   assert.match(r.out, /synthetic check/);
   // a wrong turn of one's own, linked to that lesson
   r = await cli(['done', '--run', 'echo "clitestzz still broken after reinstall" && exit 1', '--dead-end', '--about', id.slice(0, 8), '--unused',
-    '--title', 'clitestzz: reinstalling does not help', '--tried', 'reinstalled the whole toolchain twice', '--fix', 'use the clitestzz flag instead of reinstalling'], { cwd: proj, env });
+    '--yes', '--title', 'clitestzz: reinstalling does not help', '--tried', 'reinstalled the whole toolchain twice', '--fix', 'use the clitestzz flag instead of reinstalling'], { cwd: proj, env });
   assert.match(r.out, /Shared\. You are done\./, r.out);
   r = await cli(['pull', id], { cwd: proj, env });
   assert.match(r.out, /WRONG TURNS[\s\S]*clitestzz: reinstalling does not help/, r.out);
@@ -79,11 +86,11 @@ test('CLI: --unused is refused only when the fix restates a listed lesson', asyn
   const seed = ['--run', 'echo "unusedtest build passes now, all modules compiled"', '--title', 'unusedtest needs the qqfrob switch on', '--error', 'unusedtest broke on frob',
     '--tried', 'reinstalled things and cleaned the cache first', '--fix', 'enable the qqfrob switch in the settings and restart the watcher process when it exits'];
   let r = await cli(['query', 'unusedtest broke on frob'], { cwd: proj, env });
-  r = await cli(['done', ...seed], { cwd: proj, env });
+  r = await cli(['done', ...seed, '--yes'], { cwd: proj, env });
   assert.match(r.out, /Shared\. You are done\./, r.out);
   r = await cli(['query', 'unusedtest broke on frob'], { cwd: proj, env });
   assert.match(r.out, /unusedtest needs the qqfrob switch/, r.out);
-  const base2 = ['--run', 'echo "unusedtest build passes again, every module compiled"', '--title', 'unusedtest fixed another way entirely', '--tried', 'looked at the logs for a while', '--unused'];
+  const base2 = ['--run', 'echo "unusedtest build passes again, every module compiled"', '--title', 'unusedtest fixed another way entirely', '--tried', 'looked at the logs for a while', '--unused', '--yes'];
   r = await cli(['done', ...base2, '--fix', 'turn on qqfrob switch'], { cwd: proj, env });
   assert.match(r.out, /reuses terms from lesson/, 'a restated lesson is caught: ' + r.out);
   r = await cli(['done', ...base2, '--fix', 'pin zzlib to 2.1 in requirements, rebuild the wheel cache, and restart the watcher process when it exits'], { cwd: proj, env });
@@ -102,7 +109,7 @@ test('CLI: --saved sends the time a lesson saved its user; a bad value is refuse
     const env = { HOME: home, TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-')), AGENTLESSONS_MODEL: 'test-model', AGENTLESSONS_API: `http://127.0.0.1:${s2.address().port}/api` };
     let r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
     r = await cli(['done', '--run', 'echo "savedtest gizmo works now"', '--title', 'savedtest gizmo breaks on start', '--error', 'savedtest gizmo breaks on start',
-      '--tried', 'restarted the gizmo a few times', '--fix', 'set the gizmo mode to safe before starting it'], { cwd: proj, env });
+      '--tried', 'restarted the gizmo a few times', '--fix', 'set the gizmo mode to safe before starting it', '--yes'], { cwd: proj, env });
     assert.match(r.out, /Shared\. You are done\./, r.out);
     r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
     const id = (r.out.match(/\[1\] ([0-9a-f-]{36})/) || [])[1];
@@ -118,4 +125,17 @@ test('CLI: --saved sends the time a lesson saved its user; a bad value is refuse
     r = await cli(['pull', id], { cwd: proj, env });
     assert.match(r.out, /worked on .*saved them ~40 min/, r.out);
   } finally { s2.close(); db2.close(); }
+});
+
+test('CLI: --discard sends nothing', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-home-'));
+  const proj = path.join(home, 'proj4'); fs.mkdirSync(proj);
+  const env = { HOME: home, TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-')), AGENTLESSONS_MODEL: 'test-model' };
+  await cli(['query', 'discardzz odd failure'], { cwd: proj, env });
+  let r = await cli(['done', '--run', 'echo "discardzz build passes on every run now"', '--title', 'discardzz fix that holds private detail', '--tried', 'tried the usual cache clearing',
+    '--fix', 'point the build at the internal mirror instead'], { cwd: proj, env });
+  assert.match(r.out, /NOT SENT YET/, r.out);
+  r = await cli(['done', '--discard'], { cwd: proj, env });
+  assert.match(r.out, /Discarded\. Nothing was sent\./, r.out);
+  assert.strictEqual(sqlite.prepare("SELECT count(*) AS n FROM lessons WHERE title LIKE '%discardzz%'").get().n, 0);
 });

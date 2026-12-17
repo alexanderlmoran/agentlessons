@@ -21,8 +21,9 @@ function extractPackages(text) {
   const STOP = new Set(['then', 'and', 'or', 'to', 'so', 'in', 'on', 'for', 'if', 'but', 'which', 'before', 'after', 'with', 'the', 'a', 'an', 'is', 'it', 'again', 'first', 'now', 'when', 'because', 'instead', 'also', 'once', 'else', 'that', 'this', 'inside', 'from', 'as']);
   const args = (str) => { const o = []; let skip = false; for (const a of str.trim().split(/\s+/)) { if (skip) { skip = false; continue; } if (!a) continue; if (STOP.has(a.toLowerCase())) break; /* prose starts: the package list is over */ if (/[,.]$/.test(a) && !/\d\.\d/.test(a)) { const b = a.replace(/[,.]+$/, ''); if (b && !b.startsWith('-')) o.push(b); break; } if (/^(-r|-c|-e|-f|-i|--requirement|--constraint|--editable|--index-url|--extra-index-url|--find-links|--prefix|--registry|--target)$/.test(a)) { skip = true; continue; } if (!a.startsWith('-')) o.push(a); } return o; };
   for (const m of t.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\b([^\n;&|]*)/gi)) for (const a of args(m[1])) add('npm', a);
-  for (const m of t.matchAll(/\bnpx\s+(?:-y\s+|--yes\s+)?(@?[\w./~-]+)/gi)) add('npm', m[1]);
-  for (const m of t.matchAll(/\b(?:pip3?|python3?\s+-m\s+pip|uv\s+pip|uv\s+add|poetry\s+add)\s+(?:install\s+)?([^\n;&|]*)/gi)) for (const a of args(m[1])) add('pypi', a);
+  // one-off runners fetch and run a package too
+  for (const m of t.matchAll(/\b(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx)\s+(?:-y\s+|--yes\s+)?(@?[\w./~-]+)/gi)) add('npm', m[1]);
+  for (const m of t.matchAll(/\b(?:pip3?|python3?\s+-m\s+pip|uv\s+pip|uv\s+add|poetry\s+add|pipx\s+install|pipx\s+run|uv\s+tool\s+(?:install|run)|uvx)\s+(?:install\s+)?([^\n;&|]*)/gi)) for (const a of args(m[1])) add('pypi', a);
   return [...out.values()].slice(0, 6);
 }
 

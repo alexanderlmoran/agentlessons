@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_verifications_lesson ON verifications (lesson_id)
 CREATE INDEX IF NOT EXISTS idx_verifications_voter  ON verifications (voter_hash, created_at);
 
 -- Abuse reports. A client can report each lesson once. The submitter reporting their own lesson retracts it at once;
--- otherwise 3 distinct reporters (and more reports than successful verifications) quarantine it.
+-- otherwise reports from 3 distinct networks (and more reports than successful verifications) quarantine it.
 CREATE TABLE IF NOT EXISTS reports (
     id          TEXT PRIMARY KEY,
     lesson_id   TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
@@ -71,8 +71,10 @@ CREATE TABLE IF NOT EXISTS reports (
     reason      TEXT NOT NULL CHECK (reason IN ('harmful','wrong','spam','secret','other')),
     detail      TEXT,
     created_at  TEXT NOT NULL,
+    net_hash    TEXT,                                   -- reporter's network (/24 or /48), salted; one report per network per lesson
     UNIQUE (lesson_id, reporter_hash)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_reports_net ON reports (lesson_id, net_hash) WHERE net_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_reports_lesson ON reports (lesson_id);
 CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports (reporter_hash, created_at);
 

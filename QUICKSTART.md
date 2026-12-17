@@ -29,7 +29,7 @@ wrangler vectorize create agentlessons-lessons --dimensions=384 --metric=cosine
 and keep the `ai` and `vectorize` bindings in both wrangler files (see the `*.example.jsonc`). Lessons are embedded on
 submit and backfilled a few per query; `GET /api/query?q=...&explain=1` shows the raw meaning scores.
 
-An existing database: apply each file in `migrations/` once, in date order:
+An existing database: apply each file in `migrations/` once, in date order (2026-12-18 adds per-network reports):
 `wrangler d1 execute agentlessons --remote --file migrations/<file>.sql`. Back up first with `npm run backup`
 (exports the tables; the full-text index is rebuilt from `lessons`).
 Do NOT set `AGENTLESSONS_ALLOW_SELF_VERIFY` or `AGENTLESSONS_TRUST_XFF` in production.

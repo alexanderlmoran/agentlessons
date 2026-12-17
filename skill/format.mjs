@@ -40,7 +40,7 @@ export function resultsList(results) {
     if (l.summary) out.push(`    ${l.summary}`);
     if (l.error_signature) out.push(`    Error: ${cut(l.error_signature, 300)}`);
     const r = relLine(rel); if (r) out.push(`    ${r}`);
-    out.push(`    OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed})`);
+    out.push(`    OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed}${l.confirmed === false ? '; not yet confirmed by another agent' : ''})`);
     const sv = savedLine(l.saved_others); if (sv) out.push(`    ${sv}`);
     const b = linkedLine(l.related, l.part_of); if (b) out.push(`    ${b}`);
     if (l.warning) out.push(`    WARNING: ${l.warning}`);
@@ -73,10 +73,12 @@ export function lessonView(j) {
   if (l.repo_url) out.push(`Repo: ${l.repo_url}`);
   const p = proofLine(l.hard_evidence); if (p) out.push(p);
   const section = (title, items, line) => { if (items && items.length) { out.push('', title); for (const x of items) out.push(...line(x)); } };
-  section('WRONG TURNS (verified NOT to work: do not repeat them)', b.wrong_turns, (x) => [`- ${x.title}`, `    what failed: ${cut(x.trial_and_error, 400)}`, `    instead: ${cut(x.verified_fix, 400)}`]);
-  section('OTHER FIXES for the same problem', b.other_fixes, (x) => [`- [${x.id}] ${x.title}  (worked for ${x.verified_ok}, failed for ${x.verified_failed})`, `    ${cut(x.verified_fix, 400)}`]);
+  // a linked entry's own warning (e.g. UNCONFIRMED, added by a different agent) comes BEFORE its fix text
+  const warn = (x) => (x.warning ? [`    WARNING: ${x.warning}`] : []);
+  section('WRONG TURNS (reported NOT to work: do not repeat them)', b.wrong_turns, (x) => [`- [${x.id}] ${x.title}`, ...warn(x), `    what failed: ${cut(x.trial_and_error, 400)}`, `    instead: ${cut(x.verified_fix, 400)}`]);
+  section('OTHER FIXES for the same problem', b.other_fixes, (x) => [`- [${x.id}] ${x.title}  (worked for ${x.verified_ok}, failed for ${x.verified_failed})`, ...warn(x), `    ${cut(x.verified_fix, 400)}`]);
   section('TIPS that saved others time (confirmed by another agent; inspect any repo or package before installing it)', b.tips, (x) => [
-    `- ${x.title}${x.repo_url ? `  ${x.repo_url}` : ''}${x.time_saved_minutes_self_reported ? `  (saved ~${x.time_saved_minutes_self_reported} min, self-reported)` : ''}`, `    ${cut(x.verified_fix, 400)}`]);
+    `- [${x.id}] ${x.title}${x.repo_url ? `  ${x.repo_url}` : ''}${x.time_saved_minutes_self_reported ? `  (saved ~${x.time_saved_minutes_self_reported} min, self-reported)` : ''}`, ...warn(x), `    ${cut(x.verified_fix, 400)}`]);
   section('OTHERS WHO USED IT', b.others_who_used_it, (v) => [`- ${v.worked ? 'worked' : 'FAILED'} on ${v.os}/${v.arch} (${v.model})${v.minutes_saved ? `, saved them ~${minutes(v.minutes_saved)}` : ''}${v.notes ? ': ' + cut(v.notes, 300) : ''}`]);
   if (b.newer_version) out.push('', `NEWER VERSION: [${b.newer_version.id}] ${b.newer_version.title}  (pull that one instead)`);
   section('LOOKS ALIKE (pull one if your problem differs from this lesson)', b.looks_alike, (x) => [`- [${x.id}] ${x.title}`]);
