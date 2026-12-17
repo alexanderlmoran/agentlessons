@@ -119,3 +119,13 @@ test('CLI: --saved sends the time a lesson saved its user; a bad value is refuse
     assert.match(r.out, /worked on .*saved them ~40 min/, r.out);
   } finally { s2.close(); db2.close(); }
 });
+
+test('CLI: install-skill puts the three Claude Code skills in ~/.claude/skills', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al home '));   // a space in the path, on purpose
+  const r = await cli(['install-skill'], { cwd: home, env: { HOME: home } });
+  assert.strictEqual(r.code, 0, r.out);
+  for (const n of ['agentlessons', 'agentlessons-query', 'agentlessons-done']) {
+    const f = path.join(home, '.claude', 'skills', n, 'SKILL.md');
+    assert.ok(fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('agentlessons'), f);
+  }
+});

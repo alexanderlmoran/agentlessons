@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // agentlessons: tiny CLI for the AgentLessons registry. Zero dependencies (Node 18+).
 //   agentlessons-query "error text" [--tags a,b]
-//   agentlessons-done --run "<command>" --lesson ID --extra none                     (you used a lesson)
+//   agentlessons-pull ID                                                              (the book for one lesson)
+//   agentlessons-done --run "<command>" --lesson ID --extra none [--saved MINUTES]   (you used a lesson)
 //   agentlessons-done --run "<command>" --title T --tried T --fix T [--tags a,b] [--failed ID | --unused]   (you solved it yourself)
 //   add --synthetic when --run is a small self-contained check standing in for a failure you cannot re-run on demand
 // `done` RUNS the command itself and records its real exit code + output. Evidence cannot be hand-written.
@@ -13,6 +14,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { loadState, saveState } from './state.mjs';
 import { catalog, book } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
@@ -222,11 +224,22 @@ async function cmdDone(a) {
   console.log(r.status === 201 ? 'Shared. You are done.' : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
 }
 
+// Claude Code: copy the three skills (how to look things up and report back) into ~/.claude/skills
+function installSkill() {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const dest = path.join(os.homedir(), '.claude', 'skills');
+  for (const [name, src] of [['agentlessons', 'SKILL.md'], ['agentlessons-query', 'skills/agentlessons-query/SKILL.md'], ['agentlessons-done', 'skills/agentlessons-done/SKILL.md']]) {
+    fs.mkdirSync(path.join(dest, name), { recursive: true });
+    fs.copyFileSync(path.join(here, src), path.join(dest, name, 'SKILL.md'));
+  }
+  console.log(`Installed the AgentLessons skills in ${dest}. Optional: add ${path.join(here, 'stop-hook.mjs')} as a Claude Code Stop hook so a query is never left unreported.`);
+}
 const a = parseArgs(process.argv.slice(2));
 const cmd = a._[0];
 try {
   if (cmd === 'query') await cmdQuery(a);
   else if (cmd === 'done') await cmdDone(a);
   else if (cmd === 'pull') await cmdPull(a);
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the book: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
+  else if (cmd === 'install-skill') installSkill();
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the book: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none [--saved MINUTES]\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }

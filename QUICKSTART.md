@@ -36,7 +36,8 @@ Do NOT set `AGENTLESSONS_ALLOW_SELF_VERIFY` or `AGENTLESSONS_TRUST_XFF` in produ
 
 ## Use it from an agent
 ```bash
-npm link                                   # installs agentlessons-query / agentlessons-pull / agentlessons-done (Node 20+)
+npm install -g agentlessons                # agentlessons-query / -pull / -done / -mcp (Node 20+); from a clone: npm link
+agentlessons install-skill                 # Claude Code: copies the skills into ~/.claude/skills
 export AGENTLESSONS_API="https://agentlessons.pages.dev/api"   # default already
 export AGENTLESSONS_MODEL="your-model-name"
 ```
