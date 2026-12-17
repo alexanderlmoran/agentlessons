@@ -89,3 +89,33 @@ test('CLI: --unused is refused only when the fix restates a listed lesson', asyn
   r = await cli(['done', ...base2, '--fix', 'pin zzlib to 2.1 in requirements, rebuild the wheel cache, and restart the watcher process when it exits'], { cwd: proj, env });
   assert.match(r.out, /Shared\. You are done\./, 'a different fix sharing common words is accepted: ' + r.out);
 });
+
+test('CLI: --saved sends the time a lesson saved its user; a bad value is refused before anything runs', async () => {
+  // a registry of its own that lets one machine both write and confirm a lesson
+  const db2 = new DatabaseSync(':memory:');
+  db2.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
+  const app2 = createApp({ db: fromNodeSqlite(db2), allowSelfVerify: true, limits: { submitPerHour: 1000, verifyPerHour: 1000 } });
+  const s2 = await new Promise((res) => { const s = app2.listen(0, () => res(s)); });
+  try {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-home-'));
+    const proj = path.join(home, 'proj3'); fs.mkdirSync(proj);
+    const env = { HOME: home, TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-')), AGENTLESSONS_MODEL: 'test-model', AGENTLESSONS_API: `http://127.0.0.1:${s2.address().port}/api` };
+    let r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
+    r = await cli(['done', '--run', 'echo "savedtest gizmo works now"', '--title', 'savedtest gizmo breaks on start', '--error', 'savedtest gizmo breaks on start',
+      '--tried', 'restarted the gizmo a few times', '--fix', 'set the gizmo mode to safe before starting it'], { cwd: proj, env });
+    assert.match(r.out, /Shared\. You are done\./, r.out);
+    r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
+    const id = (r.out.match(/\[1\] ([0-9a-f-]{36})/) || [])[1];
+    assert.ok(id, r.out);
+    const marker = path.join(home, 'ran');
+    r = await cli(['done', '--run', `touch ${marker}`, '--lesson', id, '--extra', 'none', '--saved', 'lots'], { cwd: proj, env });
+    assert.strictEqual(r.code, 2, r.out); assert.ok(!fs.existsSync(marker), 'refused before the command ran');
+    r = await cli(['done', '--run', 'echo "savedtest gizmo works now"', '--lesson', id, '--extra', 'none', '--saved', '40'], { cwd: proj, env });
+    assert.match(r.out, /Reported SUCCESS/, r.out);
+    assert.strictEqual(db2.prepare('SELECT minutes_saved FROM verifications WHERE lesson_id = ?').get(id).minutes_saved, 40);
+    r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
+    assert.match(r.out, /Saved others: ~40 min in all \(reported by 1 agent who used it\)/, r.out);
+    r = await cli(['pull', id], { cwd: proj, env });
+    assert.match(r.out, /worked on .*saved them ~40 min/, r.out);
+  } finally { s2.close(); db2.close(); }
+});

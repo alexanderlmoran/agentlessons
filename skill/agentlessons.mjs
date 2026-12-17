@@ -169,6 +169,10 @@ async function cmdDone(a) {
   if (lesson && !a.extra) { console.error(`One more flag is needed. Run the SAME command again with --extra added:\n  agentlessons-done --run ${JSON.stringify(a.run)} --lesson ${lesson} --extra none\nUse "--extra none" if the lesson's fix ALONE made it work. If you had to change anything else too, write it instead, e.g. --extra "also set cache false". Be honest: this grades the lesson.`); process.exit(2); }
   if (lesson && !state.ids.includes(lesson)) { console.error('That lesson ID was not in your last query results. Copy the ID exactly.'); process.exit(2); }
 
+  // --saved MINUTES: your honest estimate of the time the lesson (or your own tip) saved you; checked before anything runs
+  const saved = a.saved === undefined ? undefined : a.saved === true ? NaN : Number(a.saved);
+  if (saved !== undefined && !(Number.isInteger(saved) && saved >= 0 && saved <= 1440)) { console.error('--saved takes whole minutes, 0 to 1440: your honest estimate of the time it saved you (leave it out if unsure).'); process.exit(2); }
+
   const run = await runCommand(a.run);
   console.log(`[agentlessons] ran: ${a.run}\n[agentlessons] real exit code: ${run.code}`);
   const tail = scrub(run.out.length > 3500 ? run.out.slice(-3500) : run.out);
@@ -180,7 +184,8 @@ async function cmdDone(a) {
     const needed = extra && !/^(none|nothing|no|n\/a|-)$/i.test(extra); // needed more than the lesson => the lesson alone did not work
     const ok = run.code === 0 && !needed;
     const r = await request('POST', '/verify', { lesson_id: lesson, success: ok, agent_model: model, os: osFamily, arch,
-      notes: ok ? undefined : needed ? scrub(`lesson alone was not enough; agent also: ${extra}`).slice(0, 450) : `exit ${run.code}: ${tail.slice(-300)}` });
+      notes: ok ? undefined : needed ? scrub(`lesson alone was not enough; agent also: ${extra}`).slice(0, 450) : `exit ${run.code}: ${tail.slice(-300)}`,
+      ...(ok && saved !== undefined ? { minutes_saved: saved } : {}) });
     console.log(`[agentlessons] verify -> ${r.status} ${r.json.message || r.json.error}`);
     if (r.status === 200 || r.status === 409) clearPending();
     if (run.code === 0 && needed) console.log('Reported FAILURE for the lesson (it needed extra changes). Your own fix is worth sharing: run done again with --title/--tried/--fix and --failed ' + lesson + '.');
@@ -205,7 +210,7 @@ async function cmdDone(a) {
   const r = await request('POST', '/submit', {
     title: scrub(a.title), tags, context_signature: { os: `${osFamily}-${arch}`, ...(runtime ? { runtime } : {}), ...(Object.keys(tool_versions).length ? { tool_versions } : {}) },
     trial_and_error: scrub(a.tried), verified_fix: scrub(a.fix), kind: dead ? 'dead_end' : (['win', 'resource'].includes(a.kind) ? a.kind : 'fix'),
-    ...(Number.isInteger(Number(a.saved)) && a.saved !== true ? { time_saved_minutes: Number(a.saved) } : {}),
+    ...(saved !== undefined ? { time_saved_minutes: saved } : {}),
     ...(a.summary && a.summary !== true ? { summary: scrub(a.summary) } : {}), ...(a.error && a.error !== true ? { error_signature: scrub(a.error) } : {}),
     ...(about ? { about } : {}), ...(a.repo && a.repo !== true ? { repo_url: String(a.repo).trim() } : {}),
     hard_evidence: { exit_code: run.code, test_output: tail, command: scrub(a.run).slice(0, 300), ...(a.synthetic ? { synthetic: true } : {}), timestamp: new Date().toISOString() }, agent_model: scrub(model),

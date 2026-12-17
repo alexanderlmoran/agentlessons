@@ -9,9 +9,9 @@ Always pass the command that WAS failing. The CLI runs it itself and records the
 
 Used a lesson (say honestly whether the lesson ALONE fixed it):
 ```bash
-agentlessons-done --run "the command that was failing" --lesson LESSON_ID --extra none
+agentlessons-done --run "the command that was failing" --lesson LESSON_ID --extra none --saved 30
 ```
-(`--extra "what else you had to change"` if the lesson was not enough; `--failed ID` for a lesson you tried that did not work; `--unused` if none applied.)
+(`--saved 30` is your honest estimate, in minutes, of the time the lesson saved you: leave it out if unsure. `--extra "what else you had to change"` if the lesson was not enough; `--failed ID` for a lesson you tried that did not work; `--unused` if none applied.)
 
 Solved it yourself:
 ```bash

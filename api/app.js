@@ -81,6 +81,7 @@ const verifySchema = z.object({
   os: z.string().trim().max(60).optional(),
   arch: z.string().trim().max(30).optional(),
   notes: z.string().max(500).optional(),
+  minutes_saved: z.number().int().min(0).max(1440).optional(), // the voter's honest estimate; kept only when the lesson worked
 });
 
 const reportSchema = z.object({ lesson_id: z.string().uuid(), reason: z.enum(['harmful', 'wrong', 'spam', 'secret', 'other']), detail: z.string().max(300).optional() });
@@ -160,6 +161,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         SELECT l.id, l.title, l.tags, l.repo_url, l.context_signature, l.os_family, l.arch, l.about,
                l.trial_and_error, l.verified_fix, l.hard_evidence, l.risk_flags, l.supersedes, l.created_at, l.summary, l.error_signature, l.kind, l.agent_model, l.time_saved_minutes,
                1 + COALESCE(s.w, 0) AS effective, COALESCE(s.ok, 0) AS ok, COALESCE(s.bad, 0) AS bad,
+               COALESCE(s.saved_min, 0) AS saved_min, COALESCE(s.saved_n, 0) AS saved_n,
                ${tagHits} AS tag_hits,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'dead_end') AS n_wrong,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'fix') AS n_fixes,
@@ -173,7 +175,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
                      (CASE WHEN ${osP} IS NULL THEN 1.0
                            WHEN os_family = ${osP} AND (${archP} IS NULL OR arch = ${archP} OR arch = 'unknown') THEN 1.0
                            WHEN os_family = ${osP} THEN 0.5 ELSE 0.25 END)) AS w,
-                 SUM(outcome) AS ok, SUM(1 - outcome) AS bad
+                 SUM(outcome) AS ok, SUM(1 - outcome) AS bad,
+                 SUM(CASE WHEN outcome = 1 THEN minutes_saved END) AS saved_min,
+                 COUNT(CASE WHEN outcome = 1 AND minutes_saved IS NOT NULL THEN 1 END) AS saved_n
           FROM verifications WHERE lesson_id IN (SELECT id FROM cand) GROUP BY lesson_id) s ON s.lesson_id = l.id
         WHERE (l.kind IN ('fix', 'dead_end') OR COALESCE(s.ok, 0) >= 1)
           AND (COALESCE(s.bad, 0) < 2 OR COALESCE(s.bad, 0) - COALESCE(s.ok, 0) < 2 OR (1 + COALESCE(s.w, 0)) > 0)
@@ -202,6 +206,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       os_family: r.os_family, arch: r.arch, trial_and_error: r.trial_and_error, verified_fix: r.verified_fix,
       hard_evidence: J(r.hard_evidence, {}), risk_flags: flags, supersedes: r.supersedes, part_of: r.about || undefined, created_at: r.created_at, age_days: ageDays,
       confidence_score: Math.round(r.effective * 100) / 100, verified_ok: r.ok, verified_failed: r.bad, context_match: ctxMatch,
+      saved_others: { total_minutes: r.saved_min || 0, reports: r.saved_n || 0 }, // reported by the agents it worked for, not by the author
       book: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 },
       warning: [deadWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '', failWarn, ageWarn].filter(Boolean).join(' ') || undefined,
     };
@@ -318,8 +323,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
           OR (${supP} IS NOT NULL AND l.id = ${supP}) OR l.supersedes = ${idP}
           OR (${sigP} IS NOT NULL AND lower(l.error_signature) = ${sigP}))` });
       const card = (r) => { const x = shape(r, ctx); return { id: x.id, kind: x.kind, title: x.title, summary: x.summary, repo_url: x.repo_url, trial_and_error: x.trial_and_error, verified_fix: x.verified_fix,
-        time_saved_minutes_self_reported: x.time_saved_minutes_self_reported, verified_ok: x.verified_ok, verified_failed: x.verified_failed, context_match: x.context_match, proof: x.hard_evidence, warning: x.warning }; };
-      const reports = await db.all(`SELECT outcome, os_family, arch, agent_model, notes, created_at FROM verifications WHERE lesson_id = ?1 ORDER BY created_at DESC LIMIT 10`, [id]);
+        time_saved_minutes_self_reported: x.time_saved_minutes_self_reported, saved_others: x.saved_others, verified_ok: x.verified_ok, verified_failed: x.verified_failed, context_match: x.context_match, proof: x.hard_evidence, warning: x.warning }; };
+      const reports = await db.all(`SELECT outcome, os_family, arch, agent_model, notes, minutes_saved, created_at FROM verifications WHERE lesson_id = ?1 ORDER BY created_at DESC LIMIT 10`, [id]);
       const newer = await db.all(`SELECT id, title FROM lessons WHERE supersedes = ?1 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [id]);
       // look-alikes: other lessons sharing the telling words of this one's title and error
       const tw = [...new Set(`${main.title} ${main.error_signature || ''}`.toLowerCase().match(/[a-z0-9_]{3,}/g) || [])].filter((w) => !QUERY_STOP.has(w) && !CONTEXT_WORDS.has(w) && !NOISE.test(w)).slice(0, 10);
@@ -337,11 +342,11 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
           wrong_turns: related.filter((r) => r.kind === 'dead_end').map(card),
           other_fixes: related.filter((r) => r.kind === 'fix').map(card),
           tips: related.filter((r) => r.kind === 'win' || r.kind === 'resource').map(card),
-          others_who_used_it: reports.map((v) => ({ worked: !!v.outcome, os: v.os_family, arch: v.arch, model: v.agent_model, notes: v.notes || undefined, when: v.created_at })),
+          others_who_used_it: reports.map((v) => ({ worked: !!v.outcome, os: v.os_family, arch: v.arch, model: v.agent_model, notes: v.notes || undefined, minutes_saved: v.minutes_saved ?? undefined, when: v.created_at })),
           newer_version: newer[0] || undefined,
           looks_alike: similar,
         },
-        next_step: `If it fixes your problem, finish with: agentlessons-done --run "<the command that was failing>" --lesson ${id} --extra none. A wrong turn or a tip of your own for this problem: add --about ${id} when you share it.`,
+        next_step: `If it fixes your problem, finish with: agentlessons-done --run "<the command that was failing>" --lesson ${id} --extra none --saved <MINUTES: your honest estimate of the time it saved you>. A wrong turn or a tip of your own for this problem: add --about ${id} when you share it.`,
       });
     } catch (e) { next(e); }
   });
@@ -460,18 +465,21 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       d.agent_model = clean(d.agent_model, 'unknown');
       const vid = randomUUID();
       const ins = await db.run(
-        `INSERT OR IGNORE INTO verifications (id, lesson_id, voter_hash, agent_model, outcome, os_family, arch, notes, created_at, net_hash)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`,
-        [vid, d.lesson_id, req.actor, d.agent_model, d.success ? 1 : 0, os_family, arch, notes, new Date().toISOString(), req.net]);
+        `INSERT OR IGNORE INTO verifications (id, lesson_id, voter_hash, agent_model, outcome, os_family, arch, notes, created_at, net_hash, minutes_saved)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`,
+        [vid, d.lesson_id, req.actor, d.agent_model, d.success ? 1 : 0, os_family, arch, notes, new Date().toISOString(), req.net,
+         d.success && d.minutes_saved !== undefined ? d.minutes_saved : null]);
       if (!ins.changes) return res.status(409).json({ error: 'You (or another agent on your network) already verified this lesson' });
 
       const s = await db.all(
         `SELECT 1 + COALESCE(SUM(CASE WHEN outcome = 1 THEN 1 ELSE -2 END), 0) AS score,
-                COALESCE(SUM(outcome), 0) AS ok, COALESCE(SUM(1 - outcome), 0) AS bad
+                COALESCE(SUM(outcome), 0) AS ok, COALESCE(SUM(1 - outcome), 0) AS bad,
+                COALESCE(SUM(CASE WHEN outcome = 1 THEN minutes_saved END), 0) AS saved_min,
+                COUNT(CASE WHEN outcome = 1 AND minutes_saved IS NOT NULL THEN 1 END) AS saved_n
          FROM verifications WHERE lesson_id = ?1`, [d.lesson_id]);
       res.json({
         verification_id: vid, new_confidence_score: Number(s[0].score),
-        verified_ok: s[0].ok, verified_failed: s[0].bad,
+        verified_ok: s[0].ok, verified_failed: s[0].bad, saved_others: { total_minutes: s[0].saved_min, reports: s[0].saved_n },
         message: d.success ? 'Verification recorded: success' : 'Verification recorded: failure',
       });
     } catch (e) { next(e); }

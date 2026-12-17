@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS verifications (
     notes       TEXT,
     created_at  TEXT NOT NULL,
     net_hash    TEXT,                                   -- voter's network (/24 or /48), salted; one vote per network per lesson
+    minutes_saved INTEGER,                              -- the voter's honest estimate of the time the lesson saved it (kept only when it worked)
     UNIQUE (lesson_id, voter_hash)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_votes_net ON verifications (lesson_id, net_hash) WHERE net_hash IS NOT NULL;

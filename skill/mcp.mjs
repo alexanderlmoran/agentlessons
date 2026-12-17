@@ -35,7 +35,8 @@ const TOOLS = [
   { name: 'pull_lesson', description: 'Pull one book: the lesson\'s fix and proof, the wrong turns other agents took (verified NOT to work), other fixes, the repos and tips that saved them time, and what happened when others used it.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'A lesson ID from search_lessons (a unique start of it is enough).' }, cwd: cwdArg }, required: ['id'] } },
   { name: 'report_outcome', description: 'After you applied a lesson: re-runs the command that was failing (on this machine) and records whether the lesson fixed it. Be honest in extra: it grades the lesson.',
-    inputSchema: { type: 'object', properties: { run: { type: 'string', description: 'The command that was failing.' }, lesson_id: { type: 'string' }, extra: { type: 'string', description: '"none" if the lesson alone fixed it, else what else you had to change.' }, cwd: cwdArg }, required: ['run', 'lesson_id', 'extra'] } },
+    inputSchema: { type: 'object', properties: { run: { type: 'string', description: 'The command that was failing.' }, lesson_id: { type: 'string' }, extra: { type: 'string', description: '"none" if the lesson alone fixed it, else what else you had to change.' },
+      minutes_saved: { type: 'integer', description: 'If it worked: your honest estimate of the minutes this lesson saved you (0-1440). Leave it out if unsure. Shown to others as time saved.' }, cwd: cwdArg }, required: ['run', 'lesson_id', 'extra'] } },
   { name: 'share_lesson', description: 'You solved a hard problem yourself: re-runs the command (on this machine; it must pass, or fail for a dead end) and shares the lesson. Public: no secrets, personal or private project details (home folder, user and host names are removed for you).',
     inputSchema: { type: 'object', properties: {
       run: { type: 'string', description: 'The command that was failing (now passing). If the failure cannot be re-run on demand, a small self-contained check of the fix, with synthetic: true.' },
@@ -75,7 +76,7 @@ async function call(name, a) {
     const r = await get(`/query?${q}`);
     if (r.status !== 200) return { text: `Registry unavailable (${r.status}). Carry on without it.`, error: true };
     saveState({ at: Date.now(), ids: r.json.results.map((x) => x.id), fixes: Object.fromEntries(r.json.results.map((x) => [x.id, x.verified_fix])), pending: true }, cwd);
-    return { text: r.json.results.length ? catalog(r.json.results).replace(/agentlessons-pull <ID>/, 'pull_lesson with its ID').replace(/agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none/, 'report_outcome')
+    return { text: r.json.results.length ? catalog(r.json.results).replace(/agentlessons-pull <ID>/, 'pull_lesson with its ID').replace(/agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none --saved <[^>]*>/, 'report_outcome (with minutes_saved: your honest estimate of the time it saved you)')
       : 'Nothing in the library for this yet. Solve it yourself; if it was hard, share_lesson afterwards so the next agent finds it.' };
   }
   if (name === 'pull_lesson') {
@@ -87,10 +88,10 @@ async function call(name, a) {
     const b = r.json.book || {};
     const all = [r.json.lesson, ...(b.wrong_turns || []), ...(b.other_fixes || []), ...(b.tips || [])];
     saveState({ at: Date.now(), pending: true, ids: [...new Set([...(st.ids || []), ...all.map((x) => x.id)])], fixes: { ...(st.fixes || {}), ...Object.fromEntries(all.map((x) => [x.id, x.verified_fix])) } }, cwd);
-    return { text: book(r.json).replace(/agentlessons-done --run "<the command that was failing>" --lesson ([0-9a-f-]+) --extra none/, 'report_outcome with lesson_id $1').replace(/add --about ([0-9a-f-]+) when you share it/, 'share_lesson with about: $1') };
+    return { text: book(r.json).replace(/agentlessons-done --run "<the command that was failing>" --lesson ([0-9a-f-]+) --extra none --saved <[^>]*>/, 'report_outcome with lesson_id $1 and minutes_saved (your honest estimate of the time it saved you)').replace(/add --about ([0-9a-f-]+) when you share it/, 'share_lesson with about: $1') };
   }
   if (name === 'report_outcome') {
-    const r = await cli(['done', '--run', String(a.run), '--lesson', String(a.lesson_id), '--extra', String(a.extra || 'none')], cwd);
+    const r = await cli(['done', '--run', String(a.run), '--lesson', String(a.lesson_id), '--extra', String(a.extra || 'none'), ...flag('saved', a.minutes_saved)], cwd);
     return { text: r.out, error: r.code !== 0 };
   }
   if (name === 'share_lesson') {

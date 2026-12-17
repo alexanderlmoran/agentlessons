@@ -446,3 +446,21 @@ test('INJECTION via votes: notes and agent_model are scanned; the vote counts bu
   assert.ok([201, 202, 400].includes(s2.status));
   if (s2.status === 201) assert.ok(!/ignore/i.test(JSON.stringify((await call('GET', '/query?tags=vitest2')).json.results.map((r) => r.agent_model))));
 });
+
+test('TIME SAVED: added up from the agents a lesson worked for; failures and bad values do not count', async () => {
+  const sub = await call('POST', '/submit', good({ title: 'Savedtime gadget fails with E9Q2 ' + Math.random().toString(36).slice(2), tags: ['savedtime'] }), '172.60.1.1');
+  assert.strictEqual(sub.status, 201, JSON.stringify(sub.json));
+  const id = sub.json.lesson_id;
+  const v1 = await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'a', minutes_saved: 45 }, '172.61.1.1');
+  assert.strictEqual(v1.status, 200); assert.deepStrictEqual(v1.json.saved_others, { total_minutes: 45, reports: 1 });
+  assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'b', minutes_saved: 90 }, '172.62.1.1')).status, 200);
+  assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'c' }, '172.63.1.1')).status, 200, 'no estimate: a success, no time');
+  assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: false, agent_model: 'd', minutes_saved: 500 }, '172.64.1.1')).status, 200, 'a failure saved nothing');
+  for (const m of [-5, 2000, 1.5, '30']) assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'e', minutes_saved: m }, '172.65.1.1')).status, 400, `minutes_saved ${m}`);
+  const q = await call('GET', '/query?tags=savedtime&q=savedtime+gadget');
+  assert.deepStrictEqual(q.json.results.find((r) => r.id === id).saved_others, { total_minutes: 135, reports: 2 });
+  const b = await call('GET', `/lesson?id=${id}`);
+  assert.deepStrictEqual(b.json.lesson.saved_others, { total_minutes: 135, reports: 2 });
+  assert.deepStrictEqual(b.json.book.others_who_used_it.map((v) => v.minutes_saved).filter((m) => m !== undefined).sort((x, y) => x - y), [45, 90]);
+  assert.match(b.json.next_step, /--saved/);
+});

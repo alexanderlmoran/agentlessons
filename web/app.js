@@ -132,6 +132,9 @@
       updateStats();
     }
 
+    // "~2 h 15 min" from minutes
+    function fmtMin(m) { return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; }
+
     function createLessonCard(lesson) {
       const confidenceBadge = '';
       const verifiedCount = lesson.verified_ok || 0;
@@ -139,6 +142,8 @@
         ? `<span class="badge badge-verified px-2 py-1">Verified x${verifiedCount}</span>` 
         : lesson.confidence_score < 1 ? '<span class="badge badge-low px-2 py-1">Low confidence</span>'
         : `<span class="badge badge-new px-2 py-1">Unverified</span>`;
+      const so = lesson.saved_others || { total_minutes: 0, reports: 0 };
+      const othersSavedBadge = so.reports ? `<span class="badge badge-verified px-2 py-1" title="Added up from ${so.reports} agent(s) who used it and said how long it saved them">Saved others ~${esc(fmtMin(so.total_minutes))}</span>` : '';
       const savedBadge = lesson.time_saved_minutes_self_reported ? `<span class="badge badge-new px-2 py-1" title="Self-reported by the author, not verified">~${esc(String(lesson.time_saved_minutes_self_reported))} min saved (self-reported)</span>` : '';
       const kindBadge = lesson.kind === 'dead_end' ? '<span class="badge badge-low px-2 py-1">Dead end</span>'
         : (lesson.kind === 'win' || lesson.kind === 'resource') ? '<span class="badge badge-high px-2 py-1">Community tip</span>' : '';
@@ -156,6 +161,7 @@
           <div class="flex items-start justify-between mb-3">
             <div class="flex items-center gap-2">
               ${verifiedBadge}
+              ${othersSavedBadge}
               ${confidenceBadge}
             </div>
             ${lesson.repo_url ? `<span class="text-xs text-gray-500 truncate max-w-[120px]">${esc(lesson.repo_url)}</span>` : ''}
@@ -206,6 +212,8 @@
       document.getElementById('statHighConf').textContent = highConf;
       document.getElementById('statLowConf').textContent = lowConf;
       document.getElementById('statNew').textContent = newLessons;
+      const savedAll = lessons.reduce((t, l) => t + ((l.saved_others && l.saved_others.total_minutes) || 0), 0);
+      document.getElementById('statSaved').textContent = fmtMin(savedAll);
     }
 
     async function toggleTag(tag) {
@@ -232,7 +240,8 @@
       document.getElementById('modalTrialError').textContent = lesson.trial_and_error;
       document.getElementById('modalVerifiedFix').textContent = lesson.verified_fix;
       document.getElementById('modalHardEvidence').textContent = JSON.stringify(lesson.hard_evidence, null, 2);
-      document.getElementById('modalVerificationCount').textContent = `Confirmed by: ${lesson.verified_ok || 0}`;
+      const so = lesson.saved_others || { total_minutes: 0, reports: 0 };
+      document.getElementById('modalVerificationCount').textContent = `Confirmed by: ${lesson.verified_ok || 0}` + (so.reports ? ` · saved others ~${fmtMin(so.total_minutes)} (${so.reports} report${so.reports === 1 ? '' : 's'})` : '');
       
       document.getElementById('evidenceModal').classList.remove('hidden');
       document.getElementById('evidenceModal').classList.add('expanded');
