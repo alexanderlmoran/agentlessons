@@ -22,11 +22,12 @@ const SECRET_PATTERNS = [
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{12,}/gi, '$1 [REDACTED_TOKEN]'],
   [/\b((?:Set-)?Cookie\s*:)[^\n]+/gi, '$1 [REDACTED]'],
   // scheme://user:pass@host   and   curl -u user:pass
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s:@\/]+:[^\s@\/]+@/gi, '$1[REDACTED_CREDENTIALS]@'],
+  // (a scheme is short: {0,31} keeps this linear on text like a.a.a.a..., which made it re-scan to the end from every word)
+  [/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s:@\/]+:[^\s@\/]+@/gi, '$1[REDACTED_CREDENTIALS]@'],
   [/(\s-u\s+)[^\s:]+:\S+/g, '$1[REDACTED_CREDENTIALS]'],
   // --password hunter2 / --token=abc / mysql -p hunter2
   [/(--(?:password|passwd|pass|token|secret|api-?key|apikey|access-?key|auth)(?:[= ]))\S+/gi, '$1[REDACTED]'],
-  [/\b((?:mysql|mysqldump|mysqladmin|psql|mongo|mongosh|redis-cli)\b[^\n]*?\s-p)\s?\S+/gi, '$1[REDACTED]'],
+  [/\b((?:mysql|mysqldump|mysqladmin|psql|mongo|mongosh|redis-cli)\b[^\n]{0,300}?\s-p)\s?\S+/gi, '$1[REDACTED]'],   // bounded: linear
   // NAME=value / NAME: value / "name": "value" (also with escaped quotes) where the name looks secret-ish
   [new RegExp(`\\b(${NAME}${SECRETISH}${NAME})(\\\\?["']?\\s*[:=]\\s*\\\\?["']?)[^\\s"',;\\\\]+`, 'gi'), '$1$2[REDACTED]'],
   // "password is hunter2", "token abc123def456ghi"

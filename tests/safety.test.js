@@ -98,8 +98,18 @@ test('audit: secrets that slipped through are now redacted', () => {
   for (const [text, secret] of leaks) assert.ok(!s.redactString(text).text.includes(secret), `leaked "${secret}" from: ${text} -> ${s.redactString(text).text}`);
 });
 test('audit: redaction is linear-time on hostile input', () => {
-  const t0 = Date.now(); s.redactString('a.'.repeat(3000)); s.redactString('SECRET'.repeat(1000)); s.redactString('x'.repeat(6000) + '=');
-  assert.ok(Date.now() - t0 < 60, `too slow: ${Date.now() - t0}ms`);
+  // compare input 8x longer instead of a fixed time limit (a slow CI machine failed 60 ms): linear code takes ~8x,
+  // a pattern that re-scans from every position takes ~64x. Best of 3 runs, so one hiccup does not fail it.
+  const best = (f) => Math.min(...[0, 1, 2].map(() => { const t = process.hrtime.bigint(); f(); return Number(process.hrtime.bigint() - t) / 1e6; }));
+  for (const unit of ['a.', 'a-', 'SECRET', 'x=', 'a@a.', 'mysql ', 'eyJaaaaaaaa.', 'a://b:', 'password ', '1 ']) {
+    const n = Math.ceil(4000 / unit.length);
+    s.redactString(unit.repeat(n));   // warm up
+    const t1 = best(() => s.redactString(unit.repeat(n))), t8 = best(() => s.redactString(unit.repeat(8 * n)));
+    assert.ok(t8 < 40 || t8 / Math.max(t1, 0.5) < 24, `${JSON.stringify(unit)}: ${t1.toFixed(1)} ms -> ${t8.toFixed(1)} ms for 8x the text (not linear)`);
+  }
+  // and redaction still works where those patterns matter
+  assert.match(s.redactString('git clone https://bob:hunter2@example.com/r.git').text, /https:\/\/\[REDACTED_CREDENTIALS\]@/);
+  assert.match(s.redactString('mysql -h db -u root -p hunter22').text, /-p\s?\[REDACTED\]/);
 });
 test('dedup hash ignores title and punctuation; same fix = same lesson', () => {
   assert.strictEqual(s.contentHash({ title: 'A', verified_fix: 'Set "cache": false!', os_family: 'macos' }), s.contentHash({ title: 'Totally different title', verified_fix: 'set cache false', os_family: 'macos' }));
