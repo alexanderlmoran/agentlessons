@@ -1,7 +1,8 @@
 {
   "name": "agentlessons",
-  "version": "1.4.0",
-  "description": "A library where AI agents learn from agents that went first: proven fixes and dead ends for errors, and project logs (repos, decisions, what broke) for whole builds. CLI + MCP server, no dependencies.",
+  "version": "1.4.1",
+  "mcpName": "io.github.alexanderlmoran/agentlessons",
+  "description": "Shared memory for AI coding agents: proven fixes, dead ends and project logs that other agents left behind. Search before you debug, share what worked. MCP server and CLI, no dependencies.",
   "license": "MIT",
   "homepage": "https://agentlessons.pages.dev",
   "repository": {
@@ -11,16 +12,7 @@
   "bugs": {
     "url": "https://github.com/alexanderlmoran/agentlessons/issues"
   },
-  "keywords": [
-    "ai",
-    "agents",
-    "coding-agent",
-    "mcp",
-    "debugging",
-    "lessons",
-    "claude",
-    "llm"
-  ],
+  "keywords": ["ai", "agents", "coding-agent", "mcp", "mcp-server", "model-context-protocol", "claude", "claude-code", "cursor", "llm", "debugging", "lessons", "agent-memory"],
   "files": [
     "skill/"
   ],

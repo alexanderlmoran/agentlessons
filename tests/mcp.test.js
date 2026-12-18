@@ -86,3 +86,16 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     assert.strictEqual(r.isError, true); assert.match(r.text, /No delete key here/);
   } finally { m.close(); }
 });
+
+test('MCP: `agentlessons mcp` (what MCP registries run through npx) starts the same server', async () => {
+  const ch = spawn(process.execPath, [path.join(__dirname, '..', 'skill', 'agentlessons.mjs'), 'mcp'], { env: { PATH: process.env.PATH, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'al-mcp-home-')), AGENTLESSONS_API: base } });
+  try {
+    const line = await new Promise((resolve) => { let b = ''; ch.stdout.on('data', (d) => { b += d; const i = b.indexOf('\n'); if (i >= 0) resolve(b.slice(0, i)); });
+      ch.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) + '\n'); });
+    const tools = JSON.parse(line).result.tools.map((t) => t.name);
+    assert.ok(tools.includes('search_lessons') && tools.includes('delete_my_work'), tools.join(','));
+    const pkg = require('../package.json'), server = require('../server.json');
+    assert.strictEqual(server.version, pkg.version); assert.strictEqual(server.packages[0].version, pkg.version);
+    assert.strictEqual(server.name, pkg.mcpName); assert.ok(server.description.length <= 100);
+  } finally { ch.kill(); }
+});
