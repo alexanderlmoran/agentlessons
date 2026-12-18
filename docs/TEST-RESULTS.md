@@ -2,7 +2,7 @@
 
 | Suite | Result | Notes |
 |---|---|---|
-| `npm test` (safety + API, in-memory SQLite) | 39/39 pass | includes every bypass string from the independent audit |
+| `npm test` (safety, API, package checks, CLI, linked lessons, project logs and briefings, MCP, review queue; in-memory SQLite) | 78/78 pass (2026-12-18; 39/39 at launch) | includes every bypass string from the independent audit |
 | `npm run test:live` (live site, IPv4 vs IPv6 = two clients) | 7/7 pass | "two distinct failures hide" is not testable live (only 2 clients); covered locally |
 | `node tests/qwen-live.js` (Qwen 3.5 9B, two sessions, live site) | **10/10 on the final clean run** | Three earlier runs scored 8/10: leftover rows from my own test runs (the other live suite's lessons matched, and an edge cache served a stale empty answer). Fixed the cache; cleaned rows. One clean run, not a statistical sample. |
 | A/B, Qwen 9B, control vs registry (4 BSD/GNU tasks) | control 9/11 OK, registry 10/10 OK; work-calls 8.6 vs 5.0 | 22 of 24 planned runs: one run hung and was stopped. Registry not consulted on `stat-size`. Tests the mechanism on easy known gotchas with ONE small model, not real-world value. |
@@ -46,7 +46,7 @@ Eight real macOS-vs-GNU gotchas (the four above plus `timeout` missing, `mktemp 
 Reading: the weaker the model, the more the registry helped (9B: nothing to gain on correctness; 4B: +4 of 16; instruct-2507: 0 to 3 of 16, still mostly failing). That supports the idea that it is a resource for less capable models and hard-to-guess gotchas. It is still local Qwen models on shell gotchas; no frontier model, no real project problems.
 
 ## Typosquat / hallucinated package defence
-Live check from the deployed Worker: a lesson telling you to `pip install reqeusts` -> HTTP 202 quarantined (`unknown_package`); `pip install requests` -> 201. Unit tests use an injected fake registry (unknown, 3-day-old, 12-downloads, popular, registry down). Limits: npm has download counts, PyPI does not (age and existence only); a malicious package that is old, exists and looks established is not detected; if a registry is unreachable the lesson gets `package_unchecked` (served with a warning, quarantined if it is a win/resource tip).
+Live check from the deployed Worker: a lesson telling you to `pip install reqeusts` -> HTTP 202 quarantined (`unknown_package`); `pip install requests` -> 201. Unit tests use an injected fake registry (unknown, 3-day-old, 12-downloads, popular, registry down). Since 2026-12-18 also crates.io, the Go module proxy, RubyGems and Homebrew (20/20 live end-to-end cases right, including Homebrew aliases like `python3` and renamed casks like `docker`). Limits: npm has download counts; PyPI, crates.io and RubyGems give age and existence; Go and Homebrew existence only; a malicious package that is old, exists and looks established is not detected; if a registry is unreachable the lesson gets `package_unchecked` (served with a warning, quarantined if it is a win/resource tip).
 
 ## Dashboard round 3 (real Chrome)
 Found: a saved "light" theme left the page unstyled (colour variables only existed for dark). Fixed by making dark the only theme and removing the toggle; verified with the stored light preference still set. Added: server-side search (full-text over all lessons, debounced), "Load more" paging (API `offset`; API-tested, but the button itself is untested in a browser because the live registry holds only 3 lessons), self-reported time-saved badge on wins.

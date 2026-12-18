@@ -1,21 +1,43 @@
 // Where the CLI keeps what the last query returned (so `done` can check the IDs, and the Stop hook can see an unreported
-// query). One file per working folder, kept OUT of that folder: a file in the project could be committed by an agent's
-// `git add -A`. AGENTLESSONS_STATE overrides the path (tests do).
+// query). One file per working folder, kept OUT of that folder (a file in the project could be committed by an agent's
+// `git add -A`) and out of the shared temp folder (another user of the machine could plant or swap a file there). It lives
+// in the user's own state folder: $XDG_STATE_HOME/agentlessons, else ~/.local/state/agentlessons (Windows:
+// %LOCALAPPDATA%\agentlessons), made private (0700), and a symlink in its place is refused. AGENTLESSONS_STATE overrides
+// the file (tests do).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+export function stateDir() {
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) return path.join(process.env.LOCALAPPDATA, 'agentlessons');
+  const base = process.env.XDG_STATE_HOME && path.isAbsolute(process.env.XDG_STATE_HOME) ? process.env.XDG_STATE_HOME : path.join(os.homedir(), '.local', 'state');
+  return path.join(base, 'agentlessons');
+}
+
 export function statePath(cwd = process.cwd()) {
   if (process.env.AGENTLESSONS_STATE) return process.env.AGENTLESSONS_STATE;
   let real = cwd; try { real = fs.realpathSync(cwd); } catch {}
   const key = crypto.createHash('sha256').update(real).digest('hex').slice(0, 16);
-  return path.join(os.tmpdir(), 'agentlessons', `state-${key}.json`);
+  return path.join(stateDir(), `state-${key}.json`);
 }
 
-// Read the state; a file left in the folder by an older version is still read (and the new place is used from then on).
+// A path we read or write must be a plain file (or absent), never a symlink, and the folder must be ours and private.
+const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+function privateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`refusing to use ${dir}: not a plain folder`);
+  if (typeof process.getuid === 'function') {
+    if (st.uid !== process.getuid()) throw new Error(`refusing to use ${dir}: it belongs to another user`);
+    if ((st.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+  }
+}
+
+// Read the state; a file left in the project folder by an older version is still read once (and removed on the next save).
 export function loadState(cwd = process.cwd()) {
   for (const f of [statePath(cwd), path.join(cwd, '.agentlessons-state.json')]) {
+    if (isLink(f)) continue;
     try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch {}
   }
   return null;
@@ -23,8 +45,13 @@ export function loadState(cwd = process.cwd()) {
 
 export function saveState(s, cwd = process.cwd()) {
   const f = statePath(cwd);
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, JSON.stringify(s));
+  if (!process.env.AGENTLESSONS_STATE) privateDir(path.dirname(f));
+  else fs.mkdirSync(path.dirname(f), { recursive: true });
+  if (isLink(f)) throw new Error(`refusing to write ${f}: it is a symlink`);
+  // write a new file beside it, then rename over: a reader never sees half a file, and a planted link is replaced, not followed
+  const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, f);
   const old = path.join(cwd, '.agentlessons-state.json');   // the older version's file in the project: no longer needed
-  if (!process.env.AGENTLESSONS_STATE && old !== f) { try { fs.unlinkSync(old); } catch {} }
+  if (!process.env.AGENTLESSONS_STATE && old !== f && !isLink(old)) { try { fs.unlinkSync(old); } catch {} }
 }

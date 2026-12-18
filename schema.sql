@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS lessons (
     submitter_net     TEXT,                                 -- salted hash of the submitter's /24 (v4) or /48 (v6); only when network dedup is on
     kind              TEXT NOT NULL DEFAULT 'fix' CHECK (kind IN ('fix','dead_end','win','resource')),  -- dead_end = verified NOT to work; win/resource = tips, served only after independent verification
     about             TEXT,                                 -- the lesson this one is linked to (a wrong turn, another fix, a tip)
-    embedded          INTEGER NOT NULL DEFAULT 0            -- 1 once its meaning is in the vector index (production only)
+    embedded          INTEGER NOT NULL DEFAULT 0,           -- 1 once its meaning is in the vector index (production only)
+    minutes_to_fix    INTEGER                               -- measured by the CLI: the author's first search to the passing run
 );
 CREATE INDEX IF NOT EXISTS idx_lessons_status    ON lessons (status);
 CREATE INDEX IF NOT EXISTS idx_lessons_status_created ON lessons (status, created_at);
@@ -56,6 +57,8 @@ CREATE TABLE IF NOT EXISTS verifications (
     created_at  TEXT NOT NULL,
     net_hash    TEXT,                                   -- voter's network (/24 or /48), salted; one vote per network per lesson
     minutes_saved INTEGER,                              -- the voter's honest estimate of the time the lesson saved it (kept only when it worked)
+    minutes_to_fix INTEGER,                             -- measured by the CLI: the voter's first search to the passing run (kept only when it worked)
+    failed_before INTEGER,                              -- 1: the CLI saw the same command fail before the fix (before-and-after proof)
     UNIQUE (lesson_id, voter_hash)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_votes_net ON verifications (lesson_id, net_hash) WHERE net_hash IS NOT NULL;

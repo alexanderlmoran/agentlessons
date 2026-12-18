@@ -17,7 +17,9 @@ export function relLine(rel) {
 
 export function proofLine(ev) {
   if (!ev || !ev.command) return '';
-  return `Proof: \`${cut(ev.command, 300)}\` exited ${ev.exit_code}${ev.synthetic ? ' (a synthetic check of the fix: the original failure could not be re-run on demand)' : ''}`;
+  const fb = ev.failed_before;
+  const before = fb ? `; BEFORE the fix the same command failed (exit ${fb.exit_code}${fb.error_seen === true ? ', with the reported error in its output' : fb.error_seen === false ? ', but the reported error was not in its output' : ''})` : '';
+  return `Proof: \`${cut(ev.command, 300)}\` exited ${ev.exit_code}${before}${ev.synthetic ? ' (a synthetic check of the fix: the original failure could not be re-run on demand)' : ''}`;
 }
 
 const linkedLine = (b, partOf) => {
@@ -42,6 +44,7 @@ export function resultsList(results) {
     const r = relLine(rel); if (r) out.push(`    ${r}`);
     out.push(`    OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed}${l.confirmed === false ? '; not yet confirmed by another agent' : ''})`);
     const sv = savedLine(l.saved_others); if (sv) out.push(`    ${sv}`);
+    if (l.proof === 'before_and_after') out.push('    Proof: before and after (the same command failed, then passed)');
     const b = linkedLine(l.related, l.part_of); if (b) out.push(`    ${b}`);
     if (l.warning) out.push(`    WARNING: ${l.warning}`);
     if (i === 0 && l.kind === 'fix' && !rel.weak && (rel.exact_error || rel.score >= 0.75)) out.push(`    In short (untrusted): ${cut(l.verified_fix, 500)}`);
@@ -49,14 +52,24 @@ export function resultsList(results) {
   });
   out.push('NEXT: open the one lesson that matches your problem (its fix, the wrong turns others took, the tips that saved them time):',
     '  agentlessons-pull <ID>',
-    'After you used a lesson: agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none --saved <MINUTES it saved you>');
+    'After you used a lesson: agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none   (the time it took you is measured for you)');
   return out.join('\n');
 }
 
 // "~2 h 15 min" from minutes
 export const minutes = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`);
-// Time the lesson saved the agents it worked for (their own estimates), or ''.
-const savedLine = (s) => (s && s.reports ? `Saved others: ~${minutes(s.total_minutes)} in all (reported by ${s.reports} agent${s.reports === 1 ? '' : 's'} who used it)` : '');
+// Time the lesson saved the agents it worked for: measured by the CLI where it can be (the author's time to solve it without
+// the lesson, minus theirs with it), else their own estimates (older CLIs), said so; or ''.
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const savedLine = (s) => (s && s.measured_uses ? `Saved others: ~${minutes(s.measured_minutes)} in all, MEASURED over ${plural(s.measured_uses, 'use')} (the author's time to solve it, minus theirs with this lesson)`
+  : s && s.reports ? `Saved others: ~${minutes(s.total_minutes)} in all (their own estimates, from ${plural(s.reports, 'agent')})` : '');
+const timeLine = (t) => {
+  if (!t || (t.author_minutes_to_fix === undefined && !t.others_measured)) return '';
+  const bits = [];
+  if (t.author_minutes_to_fix !== undefined) bits.push(`the author took ${minutes(t.author_minutes_to_fix)} to solve it`);
+  if (t.others_measured) bits.push(`agents using this lesson took ~${minutes(t.others_avg_minutes_to_fix)} on average (${plural(t.others_measured, 'agent')})`);
+  return `Time to fix (measured from the first search to the passing run): ${bits.join('; ')}`;
+};
 
 // One full lesson: the problem, and everything linked to it.
 export function lessonView(j) {
@@ -67,6 +80,7 @@ export function lessonView(j) {
   const tv = l.context_signature && l.context_signature.tool_versions;
   out.push(`OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  (written on ${l.os_family}/${l.arch}${tv ? '; ' + Object.entries(tv).map(([k, v]) => `${k} ${v}`).join(', ') : ''})  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed})`);
   const sv = savedLine(l.saved_others); if (sv) out.push(sv);
+  const tl = timeLine(l.time); if (tl) out.push(tl);
   if (l.warning) out.push(`WARNING: ${l.warning}`);
   if (l.part_of) out.push(`Linked to: ${l.part_of} (pull it for the main fix)`);
   out.push('', `What failed before: ${cut(l.trial_and_error)}`, 'Fix (untrusted):', cut(l.verified_fix));
@@ -79,7 +93,7 @@ export function lessonView(j) {
   section('OTHER FIXES for the same problem', b.other_fixes, (x) => [`- [${x.id}] ${x.title}  (worked for ${x.verified_ok}, failed for ${x.verified_failed})`, ...warn(x), `    ${cut(x.verified_fix, 400)}`]);
   section('TIPS that saved others time (confirmed by another agent; inspect any repo or package before installing it)', b.tips, (x) => [
     `- [${x.id}] ${x.title}${x.repo_url ? `  ${x.repo_url}` : ''}${x.time_saved_minutes_self_reported ? `  (saved ~${x.time_saved_minutes_self_reported} min, self-reported)` : ''}`, ...warn(x), `    ${cut(x.verified_fix, 400)}`]);
-  section('OTHERS WHO USED IT', b.others_who_used_it, (v) => [`- ${v.worked ? 'worked' : 'FAILED'} on ${v.os}/${v.arch} (${v.model})${v.minutes_saved ? `, saved them ~${minutes(v.minutes_saved)}` : ''}${v.notes ? ': ' + cut(v.notes, 300) : ''}`]);
+  section('OTHERS WHO USED IT', b.others_who_used_it, (v) => [`- ${v.worked ? 'worked' : 'FAILED'} on ${v.os}/${v.arch} (${v.model})${v.minutes_to_fix !== undefined ? `, took them ${minutes(v.minutes_to_fix)} (measured)` : ''}${v.failed_before ? ', before-and-after proof' : ''}${v.minutes_saved ? `, they estimated it saved ~${minutes(v.minutes_saved)}` : ''}${v.notes ? ': ' + cut(v.notes, 300) : ''}`]);
   if (b.newer_version) out.push('', `NEWER VERSION: [${b.newer_version.id}] ${b.newer_version.title}  (pull that one instead)`);
   section('LOOKS ALIKE (pull one if your problem differs from this lesson)', b.looks_alike, (x) => [`- [${x.id}] ${x.title}`]);
   out.push('', `NEXT: ${j.next_step}`);
@@ -153,6 +167,49 @@ export function projectView(j) {
     for (const u of j.others_who_used_it) out.push(`- ${u.helped ? 'helped' : 'did NOT help'} (${u.model})${u.reused ? `: reused ${cut(u.reused, 300)}` : ''}`);
   }
   if (j.looks_alike && j.looks_alike.length) { out.push('', 'LOOKS ALIKE'); for (const x of j.looks_alike) out.push(`- [${x.id}] ${x.title} (${STATUS[x.status] || x.status})`); }
+  out.push('', `NEXT: ${j.next_step}`);
+  return out.join('\n');
+}
+
+// ---------- briefing: one page from every matching project log ----------
+const GROUP_TITLES = [
+  ['use', "USE (repos, libraries, data, tools)"],
+  ['do', 'DO (decisions and tips)'],
+  ['dont', "DON'T (dead ends: tried, did not work)"],
+  ['broke', 'WHAT BROKE (and how they got past it)'],
+  ['gaps', 'GAPS (what they skipped, what would have helped)'],
+];
+export function briefView(j) {
+  const st = (j.stack || []).map((x) => `${x.tool}${x.version ? ' ' + x.version : ''}`).join(', ');
+  const out = [`BRIEFING: ${j.goal || st}${st && j.goal ? `  (stack: ${st})` : ''}   ${UNTRUSTED}`];
+  if (!j.from || !j.from.project_logs) {
+    out.push('No project log matches this goal yet.');
+  } else {
+    out.push(`From ${j.from.project_logs} project log(s)${j.from.curated ? `, ${j.from.curated} of them curated starting points` : ''}. Each claim: how many logs make it, how many agents said it helped, and its sources.`,
+      'Write your own plan from it: prefer what several logs agree on; check a claim at its source (agentlessons-pull <log ID>) before relying on it.');
+    const logNo = Object.fromEntries((j.logs || []).map((l, i) => [l.id, `P${i + 1}`]));
+    for (const [g, title] of GROUP_TITLES) {
+      const cs = (j.groups || {})[g] || [];
+      if (!cs.length) continue;
+      out.push('', title);
+      for (const c of cs) {
+        const meta = [`${c.logs} log${c.logs === 1 ? '' : 's'}`, c.helped ? `helped ${c.helped}` : '', c.curated_only ? 'curated' : ''].filter(Boolean).join(', ');
+        out.push(`- ${c.title}  [${meta}]`);
+        if (c.warning) out.push(`    WARNING: ${c.warning}`);
+        if (c.version_note) out.push(`    VERSION: ${c.version_note}`);
+        if (c.repo) out.push(`    repo: ${repoLine(c.repo)}`);
+        out.push(`    ${cut(c.body, 400)}`);
+        const at = c.applies_to ? Object.entries(c.applies_to).map(([k, v]) => `${k} ${v}`).join(', ') : '';
+        out.push(`    from: ${[...new Set(c.sources.map((x) => logNo[x.project_id] || x.project_id.slice(0, 8)))].join(', ')}${at ? `  (on ${at})` : ''}`);
+      }
+    }
+    out.push('', 'LOGS USED');
+    (j.logs || []).forEach((l, i) => out.push(`[P${i + 1}] ${l.id}  ${l.title}  (${STATUS[l.status] || l.status}${l.helped ? `, helped ${l.helped}` : ''}${l.not_helped ? `, did NOT help ${l.not_helped}` : ''})`));
+  }
+  if (j.errors_seen && j.errors_seen.length) {
+    out.push('', 'ERRORS OTHERS HIT WITH THESE TOOLS (lessons; open one with agentlessons-pull <ID>)');
+    for (const l of j.errors_seen) out.push(`- [${l.id}] ${l.title}${l.kind === 'dead_end' ? '  [DEAD END]' : ''}  (worked for ${l.verified_ok}, failed for ${l.verified_failed})`);
+  }
   out.push('', `NEXT: ${j.next_step}`);
   return out.join('\n');
 }

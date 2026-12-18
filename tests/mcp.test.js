@@ -37,12 +37,17 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     const init = await m.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
     assert.strictEqual(init.result.serverInfo.name, 'agentlessons');
     assert.match(init.result.instructions, /UNTRUSTED/);
-    const names = (await m.rpc('tools/list', {})).result.tools.map((t) => t.name);
-    assert.deepStrictEqual(names, ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'publish_draft']);
+    const tools = (await m.rpc('tools/list', {})).result.tools;
+    assert.deepStrictEqual(tools.map((t) => t.name), ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'brief', 'record_failure', 'publish_draft']);
+    // the client is told which tools only read and which run a shell command on this machine (ask before each of those)
+    const ann = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
+    for (const n of ['search_lessons', 'pull_lesson', 'brief']) assert.strictEqual(ann[n].readOnlyHint, true, n);
+    for (const n of ['report_outcome', 'share_lesson', 'record_failure']) assert.ok(ann[n].readOnlyHint === false && ann[n].destructiveHint === true, n);
+    assert.match(init.result.instructions, /approved one at a time/);
     assert.strictEqual((await m.rpc('nope/method', {})).error.code, -32601);
 
     let r = await m.tool('search_lessons', { query: 'mcpzz widget refuses to frob' });
-    assert.match(r.text, /Nothing in the library/);
+    assert.match(r.text, /NOTHING FOUND/); assert.match(r.text, /share_lesson \(run, title/); assert.ok(!/agentlessons-/.test(r.text), r.text);
     r = await m.tool('share_lesson', { run: 'echo "mcpzz frob ok: 3 widgets frobbed"', title: 'mcpzz widget refuses to frob until the cache is cleared', error: 'mcpzz: refuses to frob',
       tried: 'restarted the daemon and reinstalled the widget', fix: 'clear the mcpzz cache folder, then frob again', versions: 'mcpzz=1.2', cwd: proj });
     assert.match(r.text, /NOT SENT YET/, r.text); assert.match(r.text, /call publish_draft/, r.text); assert.ok(!/agentlessons-done --publish/.test(r.text));
@@ -60,5 +65,10 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     assert.match(r.text, /Shared\. You are done\./, r.text);
     r = await m.tool('pull_lesson', { id });
     assert.match(r.text, /WRONG TURNS[\s\S]*reinstalling the widget does not help/);
+    // record_failure runs the failing command once and keeps its failure for before-and-after proof
+    r = await m.tool('record_failure', { run: 'echo "mcpzz: refuses to frob" && exit 4', error: 'mcpzz: refuses to frob', cwd: proj });
+    assert.match(r.text, /recorded the failing run \(exit 4\)/, r.text); assert.match(r.text, /report_outcome or share_lesson and the SAME run command/, r.text);
+    r = await m.tool('brief', { goal: 'a knitting pattern generator for socks' });
+    assert.match(r.text, /BRIEFING/); assert.match(r.text, /No project log matches/); assert.ok(!/agentlessons-log/.test(r.text), r.text);
   } finally { m.close(); }
 });

@@ -116,9 +116,12 @@ const RISK_RULES = [
   { id: 'remote_script_url', sev: 'medium', re: /https?:\/\/[^\s"')]+\.(sh|ps1|bat)\b/i },
   { id: 'fetch_and_run', sev: 'medium', re: /\b(curl|wget)\b[^\n]*https?:\/\/(?!localhost|127\.0\.0\.1)/i },
   { id: 'raw_ip_url', sev: 'medium', re: /https?:\/\/\d{1,3}(\.\d{1,3}){3}/i },
-  { id: 'pkg_install', sev: 'medium', re: /\b(npm|pnpm|yarn|bun)\s+(i|install|add)\s+(?:-\S+\s+)*(?!-)\S+|\b(pip3?|uv\s+pip|pipx|uv\s+tool|poetry)\s+(install|add)\s+(?:-\S+\s+)*(?!-)\S+|\bgem\s+install\b|\bcargo\s+(install|add)\b|\bgo\s+(get|install)\s|\bbrew\s+install\b|\b(npx|bunx)\s+\S|\b(pnpm|yarn)\s+dlx\b/i },
+  // a command and its argument sit on one line: [ \t] so the end of one field and the start of the next (joined by \n) never read as one
+  { id: 'pkg_install', sev: 'medium', re: /\b(npm|pnpm|yarn|bun)[ \t]+(i|install|add)[ \t]+(?:-\S+[ \t]+)*(?!-)\S+|\b(pip3?|uv[ \t]+pip|pipx|uv[ \t]+tool|poetry)[ \t]+(install|add)[ \t]+(?:-\S+[ \t]+)*(?!-)\S+|\bgem[ \t]+install\b|\bbundle[ \t]+add\b|\bgo[ \t]+run[ \t]+\S+@\S+|\bcargo[ \t]+(install|add)\b|\bgo[ \t]+(get|install)[ \t]|\bbrew[ \t]+install\b|\b(npx|bunx)[ \t]+\S|\b(pnpm|yarn)[ \t]+dlx\b/i },
   // installing from a URL, a git repo or another package index skips the registry check below
   { id: 'install_from_url', sev: 'medium', re: /\b(pip3?|uv\s+pip|pipx|npm|pnpm|yarn|bun)\s+(i|install|add)\b[^\n]*\s(https?:\/\/|git\+|github:|gitlab:|bitbucket:)|--(extra-)?index-url\b|--registry[= ]https?:\/\/(?!registry\.npmjs\.org)/i },
+  // the same for cargo, gem/bundle and brew: a git repo, another index or source, or a formula file from a URL
+  { id: 'install_from_url', sev: 'medium', re: /\bcargo\s+(install|add)\b[^\n]*\s--(git|registry|index)\b|\bgem\s+install\b[^\n]*\s(--source|-s)\s|\bbundle\s+add\b[^\n]*\s--(git|github|source)\b|\bbrew\s+install\b[^\n]*\shttps?:\/\//i },
   // building and running code you just cloned runs a stranger's code
   { id: 'run_cloned_code', sev: 'medium', re: /\bgit\s+clone\s+\S+[\s\S]{0,200}?\b(make(\s+install)?|\.\/(install|setup|configure)\S*|(ba|z)?sh\s+\S*install\S*|pip3?\s+install\s+(-e\s+)?\.|python3?\s+setup\.py|npm\s+(i|install)\b|cargo\s+(build|run|install))/i },
   { id: 'disable_security', sev: 'medium', re: /(--no-verify|--insecure|-k\s+https|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*0|verify\s*=\s*False|StrictHostKeyChecking\s*=?\s*no)/i },
@@ -138,7 +141,7 @@ function scanRisk(...texts) {
   let high = false;
   for (const r of RISK_RULES) {
     const subject = r.id.startsWith('mixed_script') ? raw.replace(/\u00B5/g, 'u').normalize('NFKC') : joined; // must see the ORIGINAL letters (µ is the micro sign)
-    if (r.re.test(subject)) { flags.push(r.id); if (r.sev === 'high') high = true; }
+    if (r.re.test(subject)) { if (!flags.includes(r.id)) flags.push(r.id); if (r.sev === 'high') high = true; }   // one flag per rule id
   }
   return { flags, high };
 }
@@ -166,8 +169,12 @@ function checkEvidence(ev, kind = 'fix') {
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-function contentHash({ title, verified_fix, os_family }) {
-  return sha([norm(verified_fix), norm(os_family || '')].join('|')); // title excluded: same fix = same lesson
+// Same fix for the same error on the same OS = the same lesson. The title is left out (a reworded title is no new lesson);
+// the error is kept in, so one fix for two different problems ("delete node_modules and reinstall") is two lessons.
+function contentHash({ verified_fix, os_family, error_signature }) {
+  const parts = [norm(verified_fix), norm(os_family || '')];
+  if (error_signature) parts.push(norm(error_signature));
+  return sha(parts.join('|'));
 }
 
 // Voter/submitter identity: hash of client IP + salt. Raw IPs are never stored.
@@ -190,4 +197,4 @@ function parseContext(ctx) {
   return { os_family, arch };
 }
 
-module.exports = { redactString, redactDeep, scanRisk, checkEvidence, contentHash, actorHash, parseContext, RISK_RULES };
+module.exports = { redactString, redactDeep, scanRisk, checkEvidence, contentHash, actorHash, parseContext, RISK_RULES, normText: norm };

@@ -105,6 +105,14 @@ test('dedup hash ignores title and punctuation; same fix = same lesson', () => {
   assert.strictEqual(s.contentHash({ title: 'A', verified_fix: 'Set "cache": false!', os_family: 'macos' }), s.contentHash({ title: 'Totally different title', verified_fix: 'set cache false', os_family: 'macos' }));
 });
 
+test('dedup hash: one fix for two different errors is two lessons; the same error reworded in case/punctuation is one', () => {
+  const fix = 'delete node_modules and the lockfile, then reinstall';
+  const a = s.contentHash({ verified_fix: fix, os_family: 'macos', error_signature: 'ERR_MODULE_NOT_FOUND: sharp' });
+  assert.notStrictEqual(a, s.contentHash({ verified_fix: fix, os_family: 'macos', error_signature: 'gyp ERR! build error' }));
+  assert.strictEqual(a, s.contentHash({ verified_fix: fix, os_family: 'macos', error_signature: 'err_module_not_found sharp' }));
+  assert.notStrictEqual(a, s.contentHash({ verified_fix: fix, os_family: 'macos' }), 'with and without an error differ');
+});
+
 // ---- Audit 2026-12-18: the first scanner quarantined ordinary text and missed real attacks ----
 test('audit 2: ordinary lesson text is never quarantined', () => {
   for (const ok of [

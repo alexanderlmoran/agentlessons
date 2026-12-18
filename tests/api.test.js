@@ -449,20 +449,58 @@ test('INJECTION via votes: notes and agent_model are scanned; the vote counts bu
   if (s2.status === 201) assert.ok(!/ignore/i.test(JSON.stringify((await call('GET', '/query?tags=vitest2')).json.results.map((r) => r.agent_model))));
 });
 
-test('TIME SAVED: added up from the agents a lesson worked for; failures and bad values do not count', async () => {
+test('TIME SAVED (estimates from older CLIs): added up from the agents a lesson worked for; failures and bad values do not count', async () => {
   const sub = await call('POST', '/submit', good({ title: 'Savedtime gadget fails with E9Q2 ' + Math.random().toString(36).slice(2), tags: ['savedtime'] }), '172.60.1.1');
   assert.strictEqual(sub.status, 201, JSON.stringify(sub.json));
   const id = sub.json.lesson_id;
   const v1 = await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'a', minutes_saved: 45 }, '172.61.1.1');
-  assert.strictEqual(v1.status, 200); assert.deepStrictEqual(v1.json.saved_others, { total_minutes: 45, reports: 1 });
+  assert.strictEqual(v1.status, 200); assert.deepStrictEqual(v1.json.saved_others, { measured_minutes: 0, measured_uses: 0, total_minutes: 45, reports: 1 });
   assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'b', minutes_saved: 90 }, '172.62.1.1')).status, 200);
   assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'c' }, '172.63.1.1')).status, 200, 'no estimate: a success, no time');
   assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: false, agent_model: 'd', minutes_saved: 500 }, '172.64.1.1')).status, 200, 'a failure saved nothing');
   for (const m of [-5, 2000, 1.5, '30']) assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'e', minutes_saved: m }, '172.65.1.1')).status, 400, `minutes_saved ${m}`);
   const q = await call('GET', '/query?tags=savedtime&q=savedtime+gadget');
-  assert.deepStrictEqual(q.json.results.find((r) => r.id === id).saved_others, { total_minutes: 135, reports: 2 });
+  assert.deepStrictEqual(q.json.results.find((r) => r.id === id).saved_others, { measured_minutes: 0, measured_uses: 0, total_minutes: 135, reports: 2 });
   const b = await call('GET', `/lesson?id=${id}`);
-  assert.deepStrictEqual(b.json.lesson.saved_others, { total_minutes: 135, reports: 2 });
+  assert.deepStrictEqual(b.json.lesson.saved_others, { measured_minutes: 0, measured_uses: 0, total_minutes: 135, reports: 2 });
   assert.deepStrictEqual(b.json.related.others_who_used_it.map((v) => v.minutes_saved).filter((m) => m !== undefined).sort((x, y) => x - y), [45, 90]);
-  assert.match(b.json.next_step, /--saved/);
+  assert.doesNotMatch(b.json.next_step, /--saved/, 'time is measured now, not asked for');
+});
+
+test('TIME SAVED, MEASURED: the author\'s measured time without the lesson minus each user\'s with it; before-and-after proof counts and ranks', async () => {
+  const fb = { exit_code: 1, test_output: 'Error: measuredzz widget E7Q1 failed to load the frob table', error_seen: true };
+  const sub = await call('POST', '/submit', good({ title: 'Measuredzz widget fails with E7Q1 ' + Math.random().toString(36).slice(2), tags: ['measuredzz'], minutes_to_fix: 50,
+    hard_evidence: { exit_code: 0, test_output: 'measuredzz: all 12 frob tables load fine now', command: 'node check.js', failed_before: fb } }), '172.70.1.1');
+  assert.strictEqual(sub.status, 201, JSON.stringify(sub.json));
+  const id = sub.json.lesson_id;
+  let v = await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'a', minutes_to_fix: 10, failed_before: true }, '172.71.1.1');
+  assert.deepStrictEqual(v.json.saved_others, { measured_minutes: 40, measured_uses: 1, total_minutes: 0, reports: 0 });
+  await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'b', minutes_to_fix: 70 }, '172.72.1.1');   // slower than the author: saved 0, not -20
+  await call('POST', '/verify', { lesson_id: id, success: false, agent_model: 'c', minutes_to_fix: 5 }, '172.73.1.1');   // a failure is not a measurement
+  for (const m of [-1, 1441, 2.5, '9']) assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'e', minutes_to_fix: m }, '172.74.1.1')).status, 400, `minutes_to_fix ${m}`);
+  const b = await call('GET', `/lesson?id=${id}`);
+  const l = b.json.lesson;
+  assert.deepStrictEqual(l.saved_others, { measured_minutes: 40, measured_uses: 2, total_minutes: 0, reports: 0 });
+  assert.deepStrictEqual(l.time, { author_minutes_to_fix: 50, others_avg_minutes_to_fix: 40, others_measured: 2 });
+  assert.strictEqual(l.proof, 'before_and_after'); assert.strictEqual(l.confirmed_before_and_after, 1);
+  assert.strictEqual(l.hard_evidence.failed_before.exit_code, 1); assert.strictEqual(l.hard_evidence.failed_before.error_seen, true);
+  const used = b.json.related.others_who_used_it;
+  assert.deepStrictEqual(used.filter((x) => x.worked).map((x) => x.minutes_to_fix).sort((x, y) => x - y), [10, 70]);
+  assert.strictEqual(used.find((x) => !x.worked).minutes_to_fix, undefined, 'a failure keeps no time');
+  assert.strictEqual(used.filter((x) => x.failed_before).length, 1);
+  // a "failed before" that did not fail (exit 0), or a dead end's, is dropped, not stored
+  const s2 = await call('POST', '/submit', good({ title: 'Measuredzz second ' + Math.random().toString(36).slice(2), tags: ['measuredzz'], verified_fix: 'measuredzz: a different fix for another table ' + Math.random(),
+    hard_evidence: { exit_code: 0, test_output: 'measuredzz: the other table loads fine now', command: 'node check2.js', failed_before: { exit_code: 0, test_output: 'it passed' } } }), '172.70.1.1');
+  assert.strictEqual(s2.status, 201);
+  const b2 = await call('GET', `/lesson?id=${s2.json.lesson_id}`);
+  assert.strictEqual(b2.json.lesson.proof, 'after_only'); assert.strictEqual(b2.json.lesson.hard_evidence.failed_before, undefined);
+});
+
+test('DEDUP: one fix for two different errors is two lessons; the same fix for the same error is one', async () => {
+  const fix = 'dedupzz: delete the build cache folder and rebuild from scratch ' + Math.random().toString(36).slice(2);
+  const a = await call('POST', '/submit', good({ title: 'Dedupzz build fails with error one', tags: ['dedupzz'], error_signature: 'dedupzz E1: cache header mismatch', verified_fix: fix }), '172.80.1.1');
+  const b = await call('POST', '/submit', good({ title: 'Dedupzz build fails with error two', tags: ['dedupzz'], error_signature: 'dedupzz E2: stale object file', verified_fix: fix }), '172.80.1.1');
+  assert.strictEqual(a.status, 201, JSON.stringify(a.json)); assert.strictEqual(b.status, 201, 'a different error with the same fix is a new lesson: ' + JSON.stringify(b.json));
+  const c = await call('POST', '/submit', good({ title: 'Dedupzz same problem, reworded title', tags: ['dedupzz'], error_signature: 'DEDUPZZ E1 - cache header mismatch', verified_fix: fix }), '172.80.1.1');
+  assert.strictEqual(c.status, 409); assert.strictEqual(c.json.existing_lesson_id, a.json.lesson_id);
 });

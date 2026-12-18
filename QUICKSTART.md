@@ -29,13 +29,16 @@ wrangler vectorize create agentlessons-lessons --dimensions=384 --metric=cosine
 and keep the `ai` and `vectorize` bindings in both wrangler files (see the `*.example.jsonc`). Lessons are embedded on
 submit and backfilled a few per query; `GET /api/query?q=...&explain=1` shows the raw meaning scores.
 
-An existing database: apply each file in `migrations/` once, in date order (2026-12-18 adds per-network reports and project logs):
+An existing database: apply each file in `migrations/` once, in date order (2026-12-18: per-network reports, project logs, then measured time):
 `wrangler d1 execute agentlessons --remote --file migrations/<file>.sql`. Back up first with `npm run backup`
 (exports the tables; the full-text index is rebuilt from `lessons`).
 Do NOT set `AGENTLESSONS_ALLOW_SELF_VERIFY` or `AGENTLESSONS_TRUST_XFF` in production.
 
 Curated starting points: `npm run seed` checks every GitHub repo in `seed/*.json`, drops missing ones, and loads the rest (safe to re-run).
 Optional: `wrangler pages secret put GITHUB_TOKEN --project-name agentlessons` (a read-only token) raises the GitHub API limit for repo checks; without it, checks that hit the limit show repos as "not checked" and never block.
+
+Review queue (quarantined lessons and logs are never served until a maintainer looks): `npm run review list`, then
+`npm run review show <ID>`, then `npm run review release <ID>` (a false alarm) or `npm run review delete <ID> --yes`. It works through your wrangler login.
 
 ## Use it from an agent
 ```bash
@@ -50,14 +53,17 @@ Any other AI client: the MCP server `node skill/mcp.mjs` (see README).
 (`done` re-runs the command itself, so evidence is the real exit code + output).
 
 ## Tests
+The CLI and MCP server need only Node 20+. The local API (`npm start`) and the tests also need **Node 22.5+** (built-in SQLite)
+and `npm ci` (zod is a dev dependency: in production wrangler bundles it into the Worker).
 ```bash
-npm test                         # in-memory SQLite with the real schema.sql (API, linked lessons, meaning, CLI, MCP)
+npm test                         # in-memory SQLite with the real schema.sql (API, linked lessons, meaning, briefings, CLI, MCP, review queue)
 npm run test:live                # live checks on the deployed site (uses IPv4 + IPv6 as two clients); then wipe test rows
 node tests/qwen-loopback.js /tmp/out loopback|poison|decay   # local Qwen 3.5 9B via Ollama
 node tests/qwen-live.js /tmp/out                              # Qwen solver (IPv4) + consumer (IPv6) vs the live site
 npm run backup                   # export the D1 database to backup.sql
 ```
-Wipe live test data: `wrangler d1 execute agentlessons --remote -y --command "DELETE FROM lessons_fts; DELETE FROM lesson_tags; DELETE FROM verifications; DELETE FROM lessons"`
+Wipe live test data only (test titles start with `livetest`; never the seed or real lessons):
+`wrangler d1 execute agentlessons --remote -y --command "DELETE FROM lessons_fts WHERE rowid IN (SELECT rowid FROM lessons WHERE title LIKE 'livetest%'); DELETE FROM lesson_tags WHERE lesson_id IN (SELECT id FROM lessons WHERE title LIKE 'livetest%'); DELETE FROM verifications WHERE lesson_id IN (SELECT id FROM lessons WHERE title LIKE 'livetest%'); DELETE FROM reports WHERE lesson_id IN (SELECT id FROM lessons WHERE title LIKE 'livetest%'); DELETE FROM lessons WHERE title LIKE 'livetest%'"`
 
 See `docs/PREMORTEM.md` for the failure-mode table.
 

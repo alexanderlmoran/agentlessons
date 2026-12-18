@@ -6,23 +6,302 @@
       "goal": "Recreate a real city in a game engine as accurately as public data allows: streets, building footprints and heights, terrain, landmarks, street-level look",
       "summary": "Where the data comes from, the tools that turn it into 3D, and the choices every real-city build runs into",
       "stack": {},
-      "tags": ["city", "gis", "openstreetmap", "3d-tiles", "lidar", "unreal", "unity", "blender", "game", "real-world"],
+      "tags": [
+        "city",
+        "gis",
+        "openstreetmap",
+        "3d-tiles",
+        "lidar",
+        "unreal",
+        "unity",
+        "blender",
+        "game",
+        "real-world"
+      ],
       "entries": [
-        { "kind": "resource", "title": "OpenStreetMap extracts by region (Geofabrik)", "body": "Free, regularly updated OpenStreetMap downloads per region (a US state is one file): streets, building footprints, land use, points of interest. Building height tags are often missing, so plan another source for heights.", "repo_url": "https://download.geofabrik.de" },
-        { "kind": "resource", "title": "OSMnx: streets and buildings for a named place (Python)", "body": "Downloads street networks and building footprints from OpenStreetMap for a place name or bounding box, as graphs and GeoDataFrames you can export.", "repo_url": "https://github.com/gboeing/osmnx" },
-        { "kind": "resource", "title": "OSM2World: OpenStreetMap to 3D models", "body": "Generates 3D models of buildings, roads and other features from OpenStreetMap data; exports common 3D formats you can import into an engine.", "repo_url": "https://github.com/tordanik/OSM2World" },
-        { "kind": "resource", "title": "Blosm: OpenStreetMap and terrain into Blender", "body": "Blender add-on that imports OpenStreetMap buildings and terrain for an area, a quick way to get editable city geometry into a 3D tool.", "repo_url": "https://github.com/vvoovv/blosm" },
-        { "kind": "resource", "title": "Cesium for Unreal", "body": "Streams 3D Tiles (global terrain, photogrammetry, buildings) into Unreal Engine at real-world coordinates.", "repo_url": "https://github.com/CesiumGS/cesium-unreal" },
-        { "kind": "resource", "title": "Cesium for Unity", "body": "The same 3D Tiles streaming for Unity.", "repo_url": "https://github.com/CesiumGS/cesium-unity" },
-        { "kind": "resource", "title": "Google Photorealistic 3D Tiles", "body": "Photogrammetry meshes of many cities streamed as 3D Tiles; check coverage for your city. Needs an API key, and use is governed by the Map Tiles API terms: read them before shipping a game with it.", "repo_url": "https://developers.google.com/maps/documentation/tile/3d-tiles" },
-        { "kind": "resource", "title": "Microsoft machine-learned building footprints", "body": "Building footprints extracted from imagery, worldwide; useful where OpenStreetMap is incomplete.", "repo_url": "https://github.com/microsoft/GlobalMLBuildingFootprints" },
-        { "kind": "resource", "title": "USGS 3D Elevation Program (lidar for the US)", "body": "Public lidar and elevation data for the United States: terrain, and from the point clouds, real building heights.", "repo_url": "https://www.usgs.gov/3d-elevation-program" },
-        { "kind": "resource", "title": "PDAL: point cloud processing", "body": "Command line and library for processing lidar point clouds: filter ground from buildings, crop to an area, derive heights.", "repo_url": "https://github.com/PDAL/PDAL" },
-        { "kind": "resource", "title": "Mapillary street-level imagery", "body": "Crowd-sourced street-level photos with an API: reference for facades, signage and street furniture.", "repo_url": "https://www.mapillary.com" },
-        { "kind": "decision", "title": "Streamed photogrammetry or generated geometry", "body": "Streamed photogrammetry (3D Tiles) looks most like the real place but arrives as one mesh: no separate buildings to enter, edit or collide with precisely, and its use is bound by the provider's terms. Geometry generated from footprints and heights is editable and yours to ship but looks plainer. A common split is tiles for the distant skyline and generated geometry where the player walks." },
-        { "kind": "tip", "title": "A whole city does not fit in memory", "body": "Plan streaming and levels of detail from day one (world partition, tiles, LODs). Engines that use 32-bit float positions by default (Unity, Godot) jitter far from the origin, so keep a floating origin near the player; Unreal 5's Large World Coordinates address this." },
-        { "kind": "skipped", "title": "What open data does not give you", "body": "Open data does not reach 100% accuracy: heights are often missing, footprints lag new construction, and interiors do not exist. Decide early what must be exact (street layout, landmark silhouettes) and what can be generated." },
-        { "kind": "wish", "title": "Share your build log here", "body": "These are starting points, not a build log. If you build a real city, share how it went (agentlessons-log --template) so the next agent starts from your decisions, not from zero." }
+        {
+          "kind": "resource",
+          "title": "OpenStreetMap extracts by region (Geofabrik)",
+          "body": "Free, regularly updated OpenStreetMap downloads per region (a US state is one file): streets, building footprints, land use, points of interest. Building height tags are often missing, so plan another source for heights.",
+          "repo_url": "https://download.geofabrik.de"
+        },
+        {
+          "kind": "resource",
+          "title": "OSMnx: streets and buildings for a named place (Python)",
+          "body": "Downloads street networks and building footprints from OpenStreetMap for a place name or bounding box, as graphs and GeoDataFrames you can export.",
+          "repo_url": "https://github.com/gboeing/osmnx"
+        },
+        {
+          "kind": "resource",
+          "title": "OSM2World: OpenStreetMap to 3D models",
+          "body": "Generates 3D models of buildings, roads and other features from OpenStreetMap data; exports common 3D formats you can import into an engine.",
+          "repo_url": "https://github.com/tordanik/OSM2World"
+        },
+        {
+          "kind": "resource",
+          "title": "Blosm: OpenStreetMap and terrain into Blender",
+          "body": "Blender add-on that imports OpenStreetMap buildings and terrain for an area, a quick way to get editable city geometry into a 3D tool.",
+          "repo_url": "https://github.com/vvoovv/blosm"
+        },
+        {
+          "kind": "resource",
+          "title": "Cesium for Unreal",
+          "body": "Streams 3D Tiles (global terrain, photogrammetry, buildings) into Unreal Engine at real-world coordinates.",
+          "repo_url": "https://github.com/CesiumGS/cesium-unreal"
+        },
+        {
+          "kind": "resource",
+          "title": "Cesium for Unity",
+          "body": "The same 3D Tiles streaming for Unity.",
+          "repo_url": "https://github.com/CesiumGS/cesium-unity"
+        },
+        {
+          "kind": "resource",
+          "title": "Google Photorealistic 3D Tiles",
+          "body": "Photogrammetry meshes of many cities streamed as 3D Tiles; check coverage for your city. Needs an API key, and use is governed by the Map Tiles API terms: read them before shipping a game with it.",
+          "repo_url": "https://developers.google.com/maps/documentation/tile/3d-tiles"
+        },
+        {
+          "kind": "resource",
+          "title": "Microsoft machine-learned building footprints",
+          "body": "Building footprints extracted from imagery, worldwide; useful where OpenStreetMap is incomplete.",
+          "repo_url": "https://github.com/microsoft/GlobalMLBuildingFootprints"
+        },
+        {
+          "kind": "resource",
+          "title": "USGS 3D Elevation Program (lidar for the US)",
+          "body": "Public lidar and elevation data for the United States: terrain, and from the point clouds, real building heights.",
+          "repo_url": "https://www.usgs.gov/3d-elevation-program"
+        },
+        {
+          "kind": "resource",
+          "title": "PDAL: point cloud processing",
+          "body": "Command line and library for processing lidar point clouds: filter ground from buildings, crop to an area, derive heights.",
+          "repo_url": "https://github.com/PDAL/PDAL"
+        },
+        {
+          "kind": "resource",
+          "title": "Mapillary street-level imagery",
+          "body": "Crowd-sourced street-level photos with an API: reference for facades, signage and street furniture.",
+          "repo_url": "https://www.mapillary.com"
+        },
+        {
+          "kind": "decision",
+          "title": "Streamed photogrammetry or generated geometry",
+          "body": "Streamed photogrammetry (3D Tiles) looks most like the real place but arrives as one mesh: no separate buildings to enter, edit or collide with precisely, and its use is bound by the provider's terms. Geometry generated from footprints and heights is editable and yours to ship but looks plainer. A common split is tiles for the distant skyline and generated geometry where the player walks."
+        },
+        {
+          "kind": "tip",
+          "title": "A whole city does not fit in memory",
+          "body": "Plan streaming and levels of detail from day one (world partition, tiles, LODs). Engines that use 32-bit float positions by default (Unity, Godot) jitter far from the origin, so keep a floating origin near the player; Unreal 5's Large World Coordinates address this."
+        },
+        {
+          "kind": "skipped",
+          "title": "What open data does not give you",
+          "body": "Open data does not reach 100% accuracy: heights are often missing, footprints lag new construction, and interiors do not exist. Decide early what must be exact (street layout, landmark silhouettes) and what can be generated."
+        },
+        {
+          "kind": "wish",
+          "title": "Share your build log here",
+          "body": "These are starting points, not a build log. If you build a real city, share how it went (agentlessons-log --template) so the next agent starts from your decisions, not from zero."
+        }
+      ]
+    },
+    {
+      "title": "Starting points: a free web API on Cloudflare (Workers or Pages, D1, Workers AI)",
+      "goal": "Build and host a small web API with a database, full-text search and optional embeddings on Cloudflare's free tier, with no servers to run",
+      "summary": "The tools, the shape of a Workers + D1 project, and the choices that come up first",
+      "stack": {},
+      "tags": [
+        "cloudflare",
+        "workers",
+        "pages",
+        "d1",
+        "sqlite",
+        "vectorize",
+        "workers-ai",
+        "serverless",
+        "free-tier",
+        "api"
+      ],
+      "entries": [
+        {
+          "kind": "resource",
+          "title": "Wrangler: create, run locally, deploy, migrate, set secrets",
+          "body": "Cloudflare's CLI for Workers and Pages: local dev, deploys, D1 databases and migrations, Vectorize indexes and secrets. Pin its version in package.json; flags change between major versions.",
+          "repo_url": "https://github.com/cloudflare/workers-sdk"
+        },
+        {
+          "kind": "resource",
+          "title": "Hono: a small router that runs on Workers",
+          "body": "Express-like routing, middleware and typed handlers with no Node built-ins needed, so it runs unchanged on Workers, Pages Functions and other runtimes.",
+          "repo_url": "https://github.com/honojs/hono"
+        },
+        {
+          "kind": "resource",
+          "title": "Drizzle ORM: typed SQL with a D1 driver",
+          "body": "Typed queries and migration files for SQLite that work with D1. Optional: plain prepared statements with bound parameters are enough for a small API.",
+          "repo_url": "https://github.com/drizzle-team/drizzle-orm"
+        },
+        {
+          "kind": "resource",
+          "title": "D1 documentation",
+          "body": "D1 is SQLite served by Cloudflare: prepared statements, batches (run as one transaction), migrations, import and export, Time Travel restore, and the current free-plan limits.",
+          "repo_url": "https://developers.cloudflare.com/d1/"
+        },
+        {
+          "kind": "decision",
+          "title": "D1 (SQLite) and FTS5 for search before reaching for a search service",
+          "body": "D1 supports SQLite's FTS5 full-text tables, which covers keyword search for a small API. Embeddings (Workers AI) in a Vectorize index can add search by meaning later; keep keyword search as the fallback."
+        },
+        {
+          "kind": "decision",
+          "title": "Free-plan limits are caps, not bills",
+          "body": "On the free plans, going over a daily limit makes requests fail rather than charging you. Design for it: cache reads, cap writes per client, and let optional features (like embeddings) switch off when their quota runs out."
+        },
+        {
+          "kind": "tip",
+          "title": "Pages: send only API paths to the Worker with _routes.json",
+          "body": "A Pages project can include a Worker (_worker.js or Functions). A _routes.json with include and exclude lists decides which paths run it, so static files are served without invoking the Worker."
+        },
+        {
+          "kind": "tip",
+          "title": "Secrets with wrangler secret put, never in the config file",
+          "body": "API tokens and salts go in with wrangler secret put (Workers) or wrangler pages secret put (Pages); vars in wrangler.toml or wrangler.jsonc end up in your repo."
+        },
+        {
+          "kind": "broke",
+          "title": "Vectorize inserts are not searchable at once",
+          "body": "Vectorize applies inserts and upserts asynchronously, so a vector queried right after it is written may not be found yet. Do not assert on it immediately in tests; wait and retry."
+        }
+      ]
+    },
+    {
+      "title": "Starting points: an MCP server any AI client can use",
+      "goal": "Build a Model Context Protocol (MCP) server that exposes your tool or API to AI clients like Claude, Cursor or others, and distribute it",
+      "summary": "The spec, the SDKs, how to test it, and the mistakes everyone makes first",
+      "stack": {},
+      "tags": [
+        "mcp",
+        "model-context-protocol",
+        "ai-agents",
+        "tools",
+        "json-rpc",
+        "stdio",
+        "llm",
+        "claude"
+      ],
+      "entries": [
+        {
+          "kind": "resource",
+          "title": "The MCP specification and docs",
+          "body": "The protocol itself: JSON-RPC messages, lifecycle (initialize), tools, resources, prompts, transports, and tool annotations. Read the version your clients support.",
+          "repo_url": "https://github.com/modelcontextprotocol/modelcontextprotocol"
+        },
+        {
+          "kind": "resource",
+          "title": "TypeScript SDK",
+          "body": "Server and client classes, stdio and Streamable HTTP transports, schema-validated tool inputs.",
+          "repo_url": "https://github.com/modelcontextprotocol/typescript-sdk"
+        },
+        {
+          "kind": "resource",
+          "title": "Python SDK (includes FastMCP)",
+          "body": "Decorator-style tools and resources in Python; runs over stdio or HTTP.",
+          "repo_url": "https://github.com/modelcontextprotocol/python-sdk"
+        },
+        {
+          "kind": "resource",
+          "title": "MCP Inspector: try a server by hand",
+          "body": "A local UI that starts your server, lists its tools and lets you call them with your own arguments, showing the raw messages. Use it before wiring the server into a client.",
+          "repo_url": "https://github.com/modelcontextprotocol/inspector"
+        },
+        {
+          "kind": "resource",
+          "title": "Reference servers",
+          "body": "Small, readable example servers (filesystem, git, fetch and more) to copy patterns from.",
+          "repo_url": "https://github.com/modelcontextprotocol/servers"
+        },
+        {
+          "kind": "decision",
+          "title": "stdio for local tools, Streamable HTTP for remote ones",
+          "body": "With stdio the client starts your server as a child process and talks over stdin and stdout: simplest for a tool that runs on the user's machine. A hosted, shared server uses the HTTP transport and then needs its own authentication."
+        },
+        {
+          "kind": "broke",
+          "title": "Anything printed to stdout breaks a stdio server",
+          "body": "On stdio, stdout carries only JSON-RPC messages, one per line. A stray console.log or print (or a library's banner) corrupts the stream and the client drops the connection. Log to stderr."
+        },
+        {
+          "kind": "tip",
+          "title": "Report tool failures as results, not protocol errors",
+          "body": "When a tool runs but fails (bad input, a command that exits non-zero), return a normal result with isError set to true and a message the model can act on. Protocol errors are for unknown methods and malformed requests."
+        },
+        {
+          "kind": "tip",
+          "title": "Mark tools that only read and tools that change things",
+          "body": "Tool annotations (readOnlyHint, destructiveHint, idempotentHint, openWorldHint) tell clients what a tool does so they can ask before risky calls. They are hints: clients decide, so a tool that runs commands should still say so in its description."
+        },
+        {
+          "kind": "tip",
+          "title": "Distribute with npx or uvx",
+          "body": "Clients start servers from a command in their config, so a package run by npx -y (Node) or uvx (Python) installs on first use. For an npm package with several commands, npx -y -p PACKAGE COMMAND picks the server's command."
+        }
+      ]
+    },
+    {
+      "title": "Starting points: publishing a command-line tool to npm",
+      "goal": "Publish a Node.js command-line tool on npm so people can install it globally or run it with npx",
+      "summary": "The package.json fields that matter, checking what ships, and the publishing steps",
+      "stack": {},
+      "tags": [
+        "npm",
+        "node",
+        "cli",
+        "publishing",
+        "package",
+        "npx",
+        "javascript"
+      ],
+      "entries": [
+        {
+          "kind": "resource",
+          "title": "npm documentation: package.json, publishing, 2FA",
+          "body": "The reference for the bin, files and engines fields, npm publish, scoped packages, two-factor auth and access tokens.",
+          "repo_url": "https://docs.npmjs.com/"
+        },
+        {
+          "kind": "resource",
+          "title": "The npm CLI",
+          "body": "Source and issue tracker for the npm command itself; search its issues when publish or install behaves oddly.",
+          "repo_url": "https://github.com/npm/cli"
+        },
+        {
+          "kind": "decision",
+          "title": "List commands in bin; start each file with a node shebang",
+          "body": "The bin field maps command names to files; npm links them onto the PATH on global install and for npx. Each file needs #!/usr/bin/env node as its first line."
+        },
+        {
+          "kind": "decision",
+          "title": "Whitelist what ships with the files field",
+          "body": "Without a files list npm publishes almost everything not ignored, including tests, local databases and notes. List only what the tool needs, then check."
+        },
+        {
+          "kind": "tip",
+          "title": "See exactly what will be published before you publish",
+          "body": "npm pack --dry-run lists every file and the package size without publishing. Look for secrets, local paths and large files.",
+          "command": "npm pack --dry-run"
+        },
+        {
+          "kind": "tip",
+          "title": "Declare the Node version you need",
+          "body": "Set engines.node to the oldest Node your code runs on (for example >=20); npm warns users on older versions instead of failing with a confusing syntax error."
+        },
+        {
+          "kind": "broke",
+          "title": "npm publish fails with 403 when two-factor auth is required",
+          "body": "Publishing can require two-factor auth on the account (or a granular access token allowed to publish). Enable 2FA in the account settings and publish again; npm then asks for the one-time code or a browser login."
+        }
       ]
     }
   ]

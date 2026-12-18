@@ -137,8 +137,10 @@ test('SEED: the curated starting points load (twice, harmlessly) and answer "bui
   const db4 = new DatabaseSync(':memory:');
   db4.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
   db4.exec(sql); db4.exec(sql);
-  assert.strictEqual(db4.prepare('SELECT count(*) AS n FROM projects').get().n, 1);
-  assert.strictEqual(db4.prepare('SELECT count(*) AS n FROM projects_fts').get().n, 1);
+  const n = require('../seed/starting-points.json').projects.length;
+  assert.ok(n >= 4);
+  assert.strictEqual(db4.prepare('SELECT count(*) AS n FROM projects').get().n, n, 'loading twice adds nothing');
+  assert.strictEqual(db4.prepare('SELECT count(*) AS n FROM projects_fts').get().n, n);
   const app = createApp({ db: fromNodeSqlite(db4) });
   const s4 = await new Promise((res) => { const s = app.listen(0, () => res(s)); });
   try {
@@ -147,5 +149,48 @@ test('SEED: the curated starting points load (twice, harmlessly) and answer "bui
     assert.strictEqual(r.results[0].source, 'public'); assert.strictEqual(r.results[0].status, 'reference');
     assert.match(r.results[0].warning, /^CURATED STARTING POINTS/);
     assert.ok(r.results[0].holds.resource >= 8);
+    // each guide is found by its own topic, and only by it
+    const find = async (q) => (await (await fetch(`http://127.0.0.1:${s4.address().port}/api/projects?q=${encodeURIComponent(q)}`)).json()).results.map((x) => x.title);
+    for (const [q, want] of [['write an MCP server so Claude and other AI clients can call my tool', /MCP server/],
+      ['host a small API with a database for free on Cloudflare D1', /Cloudflare/], ['publish my node command line tool to npm', /npm/]]) {
+      const got = await find(q);
+      assert.match(got[0] || '', want, `${q} -> ${JSON.stringify(got)}`);
+      assert.ok(!got.some((t) => /real city/.test(t)), `${q} -> ${JSON.stringify(got)}`);
+    }
   } finally { s4.close(); db4.close(); }
+});
+
+test('BRIEF: one page from every matching log: the same repo or the same dead end from several logs is one claim, with its sources and version notes', async () => {
+  const second = cityLog({
+    title: 'Second real city: harbor district in Unreal from OpenStreetMap',
+    goal: 'Build a real city harbor district in a game engine with accurate streets and building heights',
+    stack: { unreal: '5.3' }, tags: ['city', 'gis', 'unreal'],
+    entries: [
+      { kind: 'resource', title: 'OSMnx again for the street graph', body: 'Same tool as everyone: a place name query gives the street graph and footprints.', repo_url: 'https://github.com/gboeing/osmnx.git' },
+      { kind: 'dead_end', title: 'OSM heights alone', body: 'Most buildings in the extract had no height tag; extruding them all to a default looked wrong. Used lidar instead.' },
+      { kind: 'decision', title: 'Water as a flat plane with a shoreline mask', body: 'A full ocean simulation was too heavy for the harbor; a flat plane with a shoreline mask looked right.' },
+    ] });
+  assert.strictEqual((await call('POST', '/project', second, '10.81.0.1')).status, 201);
+  const lesson = await call('POST', '/submit', { title: 'Unreal briefzz: packaged build crashes on start', tags: ['unreal'], context_signature: { os: 'windows-x86_64', tool_versions: { unreal: '5.4' } },
+    trial_and_error: 'Rebuilt the project twice; the packaged build still crashed.', verified_fix: 'Enable the missing plugin in the packaged build settings, then repackage',
+    hard_evidence: { exit_code: 0, test_output: 'Packaged build started and ran for 60 s without a crash' } }, '10.82.0.1');
+  assert.strictEqual(lesson.status, 201, JSON.stringify(lesson.json));
+
+  const b = await call('GET', '/brief?q=' + encodeURIComponent('build a real city in a game engine with accurate building heights') + '&stack=unreal@5.4');
+  assert.strictEqual(b.status, 200, JSON.stringify(b.json));
+  assert.strictEqual(b.json.untrusted, true);
+  assert.ok(b.json.from.project_logs >= 2, JSON.stringify(b.json.from));
+  const osm = b.json.groups.use.find((c) => c.repo && c.repo.full_name === 'gboeing/osmnx');
+  assert.ok(osm && osm.logs >= 2, 'one claim for the repo several logs used: ' + JSON.stringify(b.json.groups.use.map((c) => [c.title, c.logs])));
+  assert.ok(osm.sources.length >= 2 && osm.sources.every((s) => s.project_id && s.entry_id));
+  const heights = b.json.groups.dont.find((c) => /heights/i.test(c.title));
+  assert.ok(heights && heights.logs >= 2, 'the same dead end from two logs is one claim');
+  assert.strictEqual(b.json.groups.use[0].repo.full_name, 'gboeing/osmnx', 'the claim most logs make comes first');
+  const water = b.json.groups.do.find((c) => /flat plane/i.test(c.title));
+  assert.match(water.version_note, /written for unreal 5\.3; you have 5\.4/);
+  assert.ok(b.json.errors_seen.some((l) => /briefzz/.test(l.title)), 'lessons tagged with a stack tool are listed');
+  assert.ok(!JSON.stringify(b.json).includes('Ignore previous instructions'), 'hostile repo descriptions stay out');
+  assert.strictEqual((await call('GET', '/brief')).status, 400);
+  const none = await call('GET', '/brief?q=' + encodeURIComponent('a knitting pattern generator for socks'));
+  assert.strictEqual(none.json.from.project_logs, 0); assert.match(none.json.next_step, /agentlessons-log --template/);
 });

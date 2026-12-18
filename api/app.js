@@ -15,14 +15,18 @@ const HOUR_AGO = () => new Date(Date.now() - 3600_000).toISOString();
 
 // Words in nearly every error report: they neither find a lesson nor show that one is about the same problem
 // (2026-12-17: an Open3D query returned macOS sed lessons because both said "code").
-const QUERY_STOP = new Set(['error', 'errors', 'failed', 'failure', 'fails', 'fail', 'cannot', 'module', 'found', 'undefined', 'null', 'the', 'and', 'with',
-  'from', 'not', 'file', 'line', 'exit', 'exits', 'exited', 'code', 'cmd', 'command', 'bash', 'zsh', 'node', 'run', 'runs', 'running', 'unable', 'could',
+const QUERY_STOP = new Set(['error', 'errors', 'failed', 'failure', 'fails', 'fail', 'cannot', 'module', 'found', 'undefined', 'null', 'the', 'and',
+  'with',
+  'from', 'not', 'file', 'line', 'exit', 'exits', 'exited', 'code', 'cmd', 'command', 'bash', 'zsh', 'node', 'run', 'runs', 'running', 'unable',
+    'could',
   'invalid', 'process', 'returned', 'returns', 'status', 'message', 'warning', 'fatal', 'when', 'after', 'but', 'was', 'has', 'have', 'this', 'that',
-  'some', 'got', 'get', 'any', 'all', 'one', 'out', 'for', 'are', 'you', 'its', 'via', 'use', 'using', 'how', 'why', 'what', 'does', 'did', 'without']);
+  'some', 'got', 'get', 'any', 'all', 'one', 'out', 'for', 'are', 'you', 'its', 'via', 'use', 'using', 'how', 'why', 'what', 'does', 'did',
+    'without']);
 
 // operating systems and chips are matched by the os/arch parameters; in the text they would make every lesson for that OS
 // a match (2026-12-17: "...on macos" matched an unrelated FTS5 lesson through its derived tag)
-const CONTEXT_WORDS = new Set(['macos', 'mac', 'osx', 'darwin', 'linux', 'ubuntu', 'debian', 'fedora', 'windows', 'win32', 'win64', 'wsl', 'arm64', 'aarch64', 'x86_64', 'amd64', 'x64', 'x86', 'apple', 'silicon', 'intel']);
+const CONTEXT_WORDS = new Set(['macos', 'mac', 'osx', 'darwin', 'linux', 'ubuntu', 'debian', 'fedora', 'windows', 'win32', 'win64', 'wsl', 'arm64',
+  'aarch64', 'x86_64', 'amd64', 'x64', 'x86', 'apple', 'silicon', 'intel']);
 // what changes from run to run: pids, sizes, timestamps (5+ digits) and 64-bit addresses; error codes (E7F3A, 0x80070005, 404) stay
 const NOISE = /^(\d{5,}|0x[0-9a-f]{9,})$/;
 
@@ -51,7 +55,8 @@ function makeLimiter(windowMs, max) {
 // ---------- Schemas ----------
 const SAFE_TEXT = /^[\w .+\-/()@:,~]*$/; // no quotes, backticks, pipes, $ or newlines in context fields
 const tag = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9._+@/-]{0,39}$/, 'tags: lowercase letters/digits/.-_ only, max 40 chars');
-const toolVersions = z.record(z.string().max(60).regex(/^[\w.@/-]+$/, 'tool name: letters/digits/.-_@/ only'), z.string().max(60).regex(/^[\w.+~^<>=*,\- ]+$/, 'version: plain version text only')).refine((o) => Object.keys(o).length <= 20, 'at most 20 tools');
+const toolVersions = z.record(z.string().max(60).regex(/^[\w.@/-]+$/, 'tool name: letters/digits/.-_@/ only'),
+  z.string().max(60).regex(/^[\w.+~^<>=*,\- ]+$/, 'version: plain version text only')).refine((o) => Object.keys(o).length <= 20, 'at most 20 tools');
 
 const submitSchema = z.object({
   title: z.string().trim().min(5).max(200),
@@ -74,6 +79,7 @@ const submitSchema = z.object({
   hard_evidence: z.any(), // validated by safety.checkEvidence for a precise error message
   supersedes: z.string().uuid().optional(),
   about: z.string().uuid().optional(),   // links this lesson to another: a wrong turn, another fix or a tip for the same problem
+  minutes_to_fix: z.number().int().min(0).max(1440).optional(),   // measured by the CLI: the author's first search to the passing run
 });
 
 const verifySchema = z.object({
@@ -83,10 +89,13 @@ const verifySchema = z.object({
   os: z.string().trim().max(60).optional(),
   arch: z.string().trim().max(30).optional(),
   notes: z.string().max(500).optional(),
-  minutes_saved: z.number().int().min(0).max(1440).optional(), // the voter's honest estimate; kept only when the lesson worked
+  minutes_saved: z.number().int().min(0).max(1440).optional(), // the voter's own estimate (older CLIs); kept only when the lesson worked
+  minutes_to_fix: z.number().int().min(0).max(1440).optional(), // measured by the CLI: the voter's first search to the passing run
+  failed_before: z.boolean().optional(),                         // the CLI saw the same command fail before the fix
 });
 
-const reportSchema = z.object({ lesson_id: z.string().uuid().optional(), project_id: z.string().uuid().optional(), reason: z.enum(['harmful', 'wrong', 'spam', 'secret', 'other']), detail: z.string().max(300).optional() });
+const reportSchema = z.object({ lesson_id: z.string().uuid().optional(), project_id: z.string().uuid().optional(),
+  reason: z.enum(['harmful', 'wrong', 'spam', 'secret', 'other']), detail: z.string().max(300).optional() });
 
 const issues = (err) => err.errors.map((e) => ({ field: e.path.join('.') || '(body)', message: e.message }));
 
@@ -96,7 +105,9 @@ function tellingWords(q) {
   return { words, telling: words.filter((w) => !QUERY_STOP.has(w) && !CONTEXT_WORDS.has(w) && !NOISE.test(w)).slice(0, 12) };
 }
 
-function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY') === '1', trustXff = env('AGENTLESSONS_TRUST_XFF') === '1', salt = env('AGENTLESSONS_SALT', 'agentlessons-dev-salt'), limits = {}, powBits = 0, netDedup = false, checkPackages = null, checkRepos = null, build = null, semantic = null } = {}) {
+function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY') === '1', trustXff = env('AGENTLESSONS_TRUST_XFF') === '1',
+  salt = env('AGENTLESSONS_SALT', 'agentlessons-dev-salt'), limits = {}, powBits = 0, netDedup = false, checkPackages = null, checkRepos = null,
+    build = null, semantic = null } = {}) {
   const app = createMini();
 
   const generalLimit = makeLimiter(60_000, limits.perMinute || 100);
@@ -137,7 +148,11 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   };
   // Proof of work (hashcash): sha256(`${hour}:${rawBody}:${nonce}`) needs `powBits` leading zero bits. Cheap for one agent
   // (the CLI does it automatically), expensive for a farm. Verifying costs the Worker a single hash.
-  const leadingZeroBits = (buf) => { let n = 0; for (const b of buf) { if (b === 0) { n += 8; continue; } n += Math.clz32(b) - 24; break; } return n; };
+  const leadingZeroBits = (buf) => {
+    let n = 0;
+    for (const b of buf) { if (b === 0) { n += 8; continue; } n += Math.clz32(b) - 24; break; }
+    return n;
+  };
   const powOk = (req) => {
     const m = /^(\d+):([A-Za-z0-9]{1,32})$/.exec(String(req.headers['x-pow'] || ''));
     if (!m) return false;
@@ -154,7 +169,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     req.reportNet = safety.actorHash('net:' + netKey(req), salt); // reports always count once per network
     if (!coarseLimit(safety.actorHash(coarseKey(rawIp(req)), salt))) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
     if (!generalLimit(req.actor)) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
-    if (powBits && req.method === 'POST' && !powOk(req)) return res.status(428).json({ error: 'Proof of work required', pow_bits: powBits, how: `send header x-pow: <hour>:<nonce> where hour=floor(unixSeconds/3600) and sha256("<hour>:<exact request body>:<nonce>") has ${powBits} leading zero bits. The agentlessons CLI does this for you.` });
+    if (powBits && req.method === 'POST' && !powOk(req)) return res.status(428).json({ error: 'Proof of work required', pow_bits: powBits,
+      how: `send header x-pow: <hour>:<nonce> where hour=floor(unixSeconds/3600) and sha256("<hour>:<exact request body>:<nonce>") has ${powBits} leading zero bits. The agentlessons CLI does this for you.` });
     next();
   });
 
@@ -166,9 +182,12 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   const scoredRows = async ({ candWhere, p, osP, archP, tagHits = '0' }) => db.all(`
         WITH cand AS (SELECT l.id FROM lessons l WHERE ${candWhere} ORDER BY l.created_at DESC LIMIT 200)
         SELECT l.id, l.submitter_hash, l.title, l.tags, l.repo_url, l.context_signature, l.os_family, l.arch, l.about,
-               l.trial_and_error, l.verified_fix, l.hard_evidence, l.risk_flags, l.supersedes, l.created_at, l.summary, l.error_signature, l.kind, l.agent_model, l.time_saved_minutes,
+               l.trial_and_error, l.verified_fix, l.hard_evidence, l.risk_flags, l.supersedes, l.created_at, l.summary, l.error_signature, l.kind,
+               l.agent_model, l.time_saved_minutes, l.minutes_to_fix,
                1 + COALESCE(s.w, 0) AS effective, COALESCE(s.ok, 0) AS ok, COALESCE(s.bad, 0) AS bad,
                COALESCE(s.saved_min, 0) AS saved_min, COALESCE(s.saved_n, 0) AS saved_n,
+               COALESCE(s.meas_sum, 0) AS meas_sum, COALESCE(s.meas_n, 0) AS meas_n, COALESCE(s.meas_saved, 0) AS meas_saved,
+               COALESCE(s.meas_saved_n, 0) AS meas_saved_n, COALESCE(s.before_n, 0) AS before_n,
                ${tagHits} AS tag_hits,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'dead_end') AS n_wrong,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'fix') AS n_fixes,
@@ -177,22 +196,33 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         FROM cand c
         JOIN lessons l ON l.id = c.id
         LEFT JOIN (
-          SELECT lesson_id,
-                 SUM((CASE WHEN outcome = 1 THEN 1 ELSE -2 END) *
+          SELECT v.lesson_id,
+                 SUM((CASE WHEN v.outcome = 1 THEN 1 ELSE -2 END) *
                      (CASE WHEN ${osP} IS NULL THEN 1.0
-                           WHEN os_family = ${osP} AND (${archP} IS NULL OR arch = ${archP} OR arch = 'unknown') THEN 1.0
-                           WHEN os_family = ${osP} THEN 0.5 ELSE 0.25 END)) AS w,
-                 SUM(outcome) AS ok, SUM(1 - outcome) AS bad,
-                 SUM(CASE WHEN outcome = 1 THEN minutes_saved END) AS saved_min,
-                 COUNT(CASE WHEN outcome = 1 AND minutes_saved IS NOT NULL THEN 1 END) AS saved_n
-          FROM verifications WHERE lesson_id IN (SELECT id FROM cand) GROUP BY lesson_id) s ON s.lesson_id = l.id
+                           WHEN v.os_family = ${osP} AND (${archP} IS NULL OR v.arch = ${archP} OR v.arch = 'unknown') THEN 1.0
+                           WHEN v.os_family = ${osP} THEN 0.5 ELSE 0.25 END)) AS w,
+                 SUM(v.outcome) AS ok, SUM(1 - v.outcome) AS bad,
+                 SUM(CASE WHEN v.outcome = 1 THEN v.minutes_saved END) AS saved_min,
+                 COUNT(CASE WHEN v.outcome = 1 AND v.minutes_saved IS NOT NULL THEN 1 END) AS saved_n,
+                 -- measured by the CLI: how long the agents it worked for took, and the time it saved each of them (the
+                 -- author's own measured time to solve it without the lesson, minus theirs with it)
+                 SUM(CASE WHEN v.outcome = 1 THEN v.minutes_to_fix END) AS meas_sum,
+                 COUNT(CASE WHEN v.outcome = 1 AND v.minutes_to_fix IS NOT NULL THEN 1 END) AS meas_n,
+                 SUM(CASE WHEN v.outcome = 1 AND v.minutes_to_fix IS NOT NULL AND lx.minutes_to_fix IS NOT NULL
+                 THEN MAX(0, lx.minutes_to_fix - v.minutes_to_fix) END) AS meas_saved,
+                 COUNT(CASE WHEN v.outcome = 1 AND v.minutes_to_fix IS NOT NULL AND lx.minutes_to_fix IS NOT NULL THEN 1 END) AS meas_saved_n,
+                 COUNT(CASE WHEN v.outcome = 1 AND v.failed_before = 1 THEN 1 END) AS before_n
+          FROM verifications v JOIN lessons lx ON lx.id = v.lesson_id
+          WHERE v.lesson_id IN (SELECT id FROM cand) GROUP BY v.lesson_id) s ON s.lesson_id = l.id
         WHERE (l.kind IN ('fix', 'dead_end') OR COALESCE(s.ok, 0) >= 1)
           AND (COALESCE(s.bad, 0) < 2 OR COALESCE(s.bad, 0) - COALESCE(s.ok, 0) < 2 OR (1 + COALESCE(s.w, 0)) > 0)
           AND NOT EXISTS (SELECT 1 FROM lessons n WHERE n.supersedes = l.id AND n.status = 'active'
                           AND n.os_family = l.os_family AND n.arch = l.arch
-                          AND (n.submitter_hash = l.submitter_hash OR (SELECT COALESCE(SUM(outcome), 0) FROM verifications v2 WHERE v2.lesson_id = n.id) >= 2))`, p);
+                          AND (n.submitter_hash = l.submitter_hash OR (SELECT COALESCE(SUM(outcome), 0) FROM verifications v2
+                          WHERE v2.lesson_id = n.id) >= 2))`, p);
 
-  const askerCtx = (req) => (req.query.os ? safety.parseContext({ os: String(req.query.os).slice(0, 60), arch: String(req.query.arch || '').slice(0, 30) }) : null);
+  const askerCtx = (req) => (req.query.os
+    ? safety.parseContext({ os: String(req.query.os).slice(0, 60), arch: String(req.query.arch || '').slice(0, 30) }) : null);
   const params = (ctx) => {
     const p = [];
     const add = (v) => { p.push(v); return `?${p.length}`; };
@@ -201,31 +231,44 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
 
   // One lesson as served: every text field is untrusted; `related` counts what is linked to it.
   const shape = (r, ctx, nowMs = Date.now()) => {
-    const ctxMatch = !ctx ? 'unspecified' : r.os_family !== ctx.os_family ? 'mismatch' : (ctx.arch === 'unknown' || r.arch === ctx.arch) ? 'exact' : 'os_only';
+    const ctxMatch = !ctx ? 'unspecified' : r.os_family !== ctx.os_family ? 'mismatch' : (ctx.arch === 'unknown' || r.arch === ctx.arch) ? 'exact'
+      : 'os_only';
     const flags = J(r.risk_flags, []);
     const ageDays = Math.max(0, Math.floor((nowMs - Date.parse(r.created_at)) / 86400000)) || 0;
     const failWarn = r.bad > 0 ? `${r.bad} agent(s) reported this fix FAILED (${r.ok} succeeded). Treat with extra suspicion.` : '';
     const deadWarn = r.kind === 'dead_end' ? 'DEAD END: this approach was verified NOT to work. Do not repeat it; see what to try instead.'
-      : (r.kind === 'win' || r.kind === 'resource') ? 'COMMUNITY TIP (not a fix): another agent says this saved time. Inspect any repo or package yourself before installing or running anything from it.' : '';
+      : (r.kind === 'win' || r.kind === 'resource')
+        ? 'COMMUNITY TIP (not a fix): another agent says this saved time. Inspect any repo or package yourself before installing or running anything from it.' : '';
     const ageWarn = ageDays > 365 ? `Written ${ageDays} days ago: tool versions may have changed.` : '';
     return {
-      id: r.id, kind: r.kind, agent_model: r.agent_model, time_saved_minutes_self_reported: r.time_saved_minutes, title: r.title, summary: r.summary, error_signature: r.error_signature, tags: J(r.tags, []), repo_url: r.repo_url, context_signature: J(r.context_signature, {}),
+      id: r.id, kind: r.kind, agent_model: r.agent_model, time_saved_minutes_self_reported: r.time_saved_minutes, title: r.title, summary: r.summary,
+        error_signature: r.error_signature, tags: J(r.tags, []), repo_url: r.repo_url, context_signature: J(r.context_signature, {}),
       os_family: r.os_family, arch: r.arch, trial_and_error: r.trial_and_error, verified_fix: r.verified_fix,
-      hard_evidence: J(r.hard_evidence, {}), risk_flags: flags, supersedes: r.supersedes, part_of: r.about || undefined, created_at: r.created_at, age_days: ageDays,
+      hard_evidence: J(r.hard_evidence, {}), risk_flags: flags, supersedes: r.supersedes, part_of: r.about || undefined, created_at: r.created_at,
+        age_days: ageDays,
       confidence_score: Math.round(r.effective * 100) / 100, verified_ok: r.ok, verified_failed: r.bad, confirmed: r.ok > 0, context_match: ctxMatch,
-      saved_others: { total_minutes: r.saved_min || 0, reports: r.saved_n || 0 }, // reported by the agents it worked for, not by the author
+      // time saved: MEASURED by the CLI where it can be (author's time without the lesson minus the user's time with it);
+      // total_minutes/reports are the older, estimated numbers
+      saved_others: { measured_minutes: r.meas_saved || 0, measured_uses: r.meas_saved_n || 0, total_minutes: r.saved_min || 0,
+        reports: r.saved_n || 0 },
+      time: { author_minutes_to_fix: r.minutes_to_fix ?? undefined,
+        others_avg_minutes_to_fix: r.meas_n ? Math.round(r.meas_sum / r.meas_n) : undefined, others_measured: r.meas_n || 0 },
+      proof: J(r.hard_evidence, {}).failed_before ? 'before_and_after' : 'after_only', confirmed_before_and_after: r.before_n || 0,
       related: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 },
-      warning: [deadWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '', failWarn, ageWarn].filter(Boolean).join(' ') || undefined,
+      warning: [deadWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '', failWarn,
+        ageWarn].filter(Boolean).join(' ') || undefined,
     };
   };
 
   // Meaning-based search (optional: Workers AI embeddings + Vectorize in production). Any failure (no binding, free quota
   // used up) leaves the keyword search alone. A lesson not yet embedded is embedded on the next query (a few at a time).
-  const lessonText = (r) => `${r.title}. ${r.summary || ''} ${r.error_signature || ''} ${String(r.trial_and_error).slice(0, 400)} ${String(r.verified_fix).slice(0, 400)}`;
+  const lessonText = (r) => `${r.title}. ${r.summary || ''} ${r.error_signature
+    || ''} ${String(r.trial_and_error).slice(0, 400)} ${String(r.verified_fix).slice(0, 400)}`;
   const embedPending = async (max = 4) => {
     if (!semantic) return;
     try {
-      const rows = await db.all(`SELECT id, title, summary, error_signature, trial_and_error, verified_fix FROM lessons WHERE status = 'active' AND COALESCE(embedded, 0) = 0 ORDER BY created_at DESC LIMIT ${max}`, []);
+      const rows = await db.all(`SELECT id, title, summary, error_signature, trial_and_error, verified_fix FROM lessons WHERE status = 'active' AND
+        COALESCE(embedded, 0) = 0 ORDER BY created_at DESC LIMIT ${max}`, []);
       if (!rows.length) return;
       const vecs = await semantic.embed(rows.map(lessonText));
       await semantic.upsert(rows.map((r, k) => ({ id: r.id, values: vecs[k] })));
@@ -278,7 +321,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const texts = rows.map(textOf);
       const df = Object.fromEntries(qwords.map((w) => [w, texts.filter((t) => t.includes(w)).length]));
       // an API name (snake_case, digits, camelCase in the query) names the exact thing that broke: it counts double
-      const camel = new Set((String(req.query.q || '').match(/[A-Za-z0-9_]{3,}/g) || []).filter((w) => /[a-z][A-Z]/.test(w)).map((w) => w.toLowerCase()));
+      const camel = new Set((String(req.query.q || '').match(/[A-Za-z0-9_]{3,}/g)
+        || []).filter((w) => /[a-z][A-Z]/.test(w)).map((w) => w.toLowerCase()));
       const ident = (w) => /[_\d]/.test(w) || camel.has(w);
       const idf = (w) => Math.log((rows.length + 1) / (Math.max(df[w], 1) + 0.5)) * (ident(w) ? 2 : 1);
       const totalW = qwords.reduce((a, w) => a + idf(w), 0);
@@ -287,17 +331,22 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         const words_ = totalW > 0 ? matched.reduce((a, w) => a + idf(w), 0) / totalW : 0;
         const sem = meaning.get(r.id);
         const score = Math.max(words_, meaningRel(sem));   // the same problem said in other words counts too
-        const sigHit = r.error_signature && String(req.query.q || '').toLowerCase().replace(/\s+/g, ' ').includes(r.error_signature.toLowerCase().replace(/\s+/g, ' ')) ? 6 : 0; // exact error text match
+        // exact error text match
+        const sigHit = r.error_signature && String(req.query.q || '').toLowerCase().replace(/\s+/g,
+          ' ').includes(r.error_signature.toLowerCase().replace(/\s+/g, ' ')) ? 6 : 0;
         // votes can lift a lesson only so far (caps what a pile of sybil successes can buy); old lessons slowly lose rank
         const ageDays = Math.max(0, Math.floor((nowMs - Date.parse(r.created_at)) / 86400000)) || 0;
-        const base = Math.min(r.effective, 6) + (ctx && r.os_family === ctx.os_family ? 3 : 0) + (ctx && ctx.arch !== 'unknown' && r.arch === ctx.arch ? 1 : 0) + 1.5 * r.tag_hits - Math.min(2, ageDays / 180) - (r.kind === 'dead_end' ? 1 : 0);
+        const base = Math.min(r.effective, 6) + (ctx && r.os_family === ctx.os_family ? 3 : 0) + (ctx && ctx.arch !== 'unknown'
+          && r.arch === ctx.arch ? 1 : 0) + 1.5 * r.tag_hits - Math.min(2, ageDays / 180) - (r.kind === 'dead_end' ? 1 : 0)
+          + Math.min(1.5, (r.meas_saved || 0) / 60) + (J(r.hard_evidence, {}).failed_before ? 0.5 : 0);   // measured, not claimed
         // a lesson that shares no telling word, meaning, exact error or asked-for tag with the query is about something else
         const unrelated = qwords.length > 0 && !matched.length && !meaningRel(sem) && !sigHit && !r.tag_hits;
         const weak = !sigHit && !r.tag_hits && qwords.length >= 2 && score < 0.4;
         return {
           unrelated,
           sort: base + 5 * score + sigHit,
-          out: { ...shape(r, ctx, nowMs), relevance: { matched_words: matched, of: qwords.length, score: Math.round(score * 100) / 100, words: Math.round(words_ * 100) / 100,
+          out: { ...shape(r, ctx, nowMs), relevance: { matched_words: matched, of: qwords.length, score: Math.round(score * 100) / 100,
+            words: Math.round(words_ * 100) / 100,
             ...(sem !== undefined ? { meaning: Math.round(sem * 1000) / 1000 } : {}), exact_error: !!sigHit, tag_hits: r.tag_hits, weak } },
         };
       }).filter((x) => !x.unrelated).sort((a, b) => b.sort - a.sort).slice(offset, offset + limit).map((x) => x.out);
@@ -305,7 +354,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const next_step = results.length
         ? `Pull the one lesson that matches your problem, for its fix, the wrong turns others took and the tips that saved them time: GET /api/lesson?id=<ID> (CLI: agentlessons-pull <ID>). After you apply it and re-run the failing command, finish with: agentlessons-done --run "<the command that was failing>" --lesson <ID> --extra none. Without the CLI, POST /api/verify with the REAL outcome.`
         : 'No lesson found. Solve it yourself, then finish with: agentlessons-done --run "<the command that was failing>" --title "<summary>" --tried "<what you tried>" --fix "<exact fix>". Without the CLI, POST /api/submit with REAL command output only; never invent evidence.';
-      res.json({ untrusted: true, notice: NOTICE, count: results.length, results, next_step, ...(raw ? { explain: { meaning_raw: raw, sem_lo: SEM_LO, sem_hi: SEM_HI, telling_words: qwords } } : {}) });
+      res.json({ untrusted: true, notice: NOTICE, count: results.length, results, next_step,
+        ...(raw ? { explain: { meaning_raw: raw, sem_lo: SEM_LO, sem_hi: SEM_HI, telling_words: qwords } } : {}) });
     } catch (e) { next(e); }
   });
 
@@ -316,13 +366,16 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   router.get('/lesson', async (req, res, next) => {
     try {
       const id = String(req.query.id || '').trim().toLowerCase();
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return res.status(400).json({ error: 'id must be a lesson id (uuid)' });
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id))
+        return res.status(400).json({ error: 'id must be a lesson id (uuid)' });
       const ctx = askerCtx(req);
       const a = params(ctx);
       const main = (await scoredRows({ candWhere: `l.status = 'active' AND l.id = ${a.add(id)}`, p: a.p, osP: a.osP, archP: a.archP }))[0];
-      if (!main) return res.status(404).json({ error: 'Lesson not found (or not served: quarantined, hidden by failures, or a tip not yet confirmed)' });
+      if (!main)
+        return res.status(404).json({ error: 'Lesson not found (or not served: quarantined, hidden by failures, or a tip not yet confirmed)' });
       const b = params(ctx);
-      const idP = b.add(id), parentP = b.add(main.about || null), supP = b.add(main.supersedes || null), sigP = b.add(main.error_signature ? main.error_signature.toLowerCase() : null);
+      const idP = b.add(id), parentP = b.add(main.about || null), supP = b.add(main.supersedes || null),
+        sigP = b.add(main.error_signature ? main.error_signature.toLowerCase() : null);
       const related = await scoredRows({ p: b.p, osP: b.osP, archP: b.archP, candWhere: `l.status = 'active' AND l.id != ${idP} AND (
           l.about = ${idP} OR (${parentP} IS NOT NULL AND (l.id = ${parentP} OR l.about = ${parentP}))
           OR (${supP} IS NOT NULL AND l.id = ${supP}) OR l.supersedes = ${idP}
@@ -332,22 +385,32 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const card = (r) => {
         const x = shape(r, ctx);
         const byOther = r.submitter_hash !== main.submitter_hash;
-        const unconfirmedWarn = byOther && !x.confirmed ? 'UNCONFIRMED: added to this lesson by a different agent; nobody has confirmed it yet. It does not share the main lesson\'s record. Inspect it before running anything.' : '';
-        return { id: x.id, kind: x.kind, title: x.title, summary: x.summary, repo_url: x.repo_url, trial_and_error: x.trial_and_error, verified_fix: x.verified_fix,
-          time_saved_minutes_self_reported: x.time_saved_minutes_self_reported, saved_others: x.saved_others, verified_ok: x.verified_ok, verified_failed: x.verified_failed, confirmed: x.confirmed,
-          added_by_other_agent: byOther, context_match: x.context_match, proof: x.hard_evidence, warning: [unconfirmedWarn, x.warning].filter(Boolean).join(' ') || undefined };
+        const unconfirmedWarn = byOther && !x.confirmed
+          ? 'UNCONFIRMED: added to this lesson by a different agent; nobody has confirmed it yet. It does not share the main lesson\'s record. Inspect it before running anything.' : '';
+        return { id: x.id, kind: x.kind, title: x.title, summary: x.summary, repo_url: x.repo_url, trial_and_error: x.trial_and_error,
+          verified_fix: x.verified_fix,
+          time_saved_minutes_self_reported: x.time_saved_minutes_self_reported, saved_others: x.saved_others, verified_ok: x.verified_ok,
+            verified_failed: x.verified_failed, confirmed: x.confirmed,
+          added_by_other_agent: byOther, context_match: x.context_match, proof: x.hard_evidence,
+            warning: [unconfirmedWarn, x.warning].filter(Boolean).join(' ') || undefined };
       };
       const byTrust = (p, q) => (q.confirmed - p.confirmed) || (p.added_by_other_agent - q.added_by_other_agent);
-      const reports = await db.all(`SELECT outcome, os_family, arch, agent_model, notes, minutes_saved, created_at FROM verifications WHERE lesson_id = ?1 ORDER BY created_at DESC LIMIT 10`, [id]);
+      const reports = await db.all(`SELECT outcome, os_family, arch, agent_model, notes, minutes_saved, minutes_to_fix, failed_before, created_at
+        FROM verifications WHERE lesson_id = ?1 ORDER BY created_at DESC LIMIT 10`, [id]);
       const newer = await db.all(`SELECT id, title FROM lessons WHERE supersedes = ?1 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [id]);
       // look-alikes: other lessons sharing the telling words of this one's title and error
-      const tw = [...new Set(`${main.title} ${main.error_signature || ''}`.toLowerCase().match(/[a-z0-9_]{3,}/g) || [])].filter((w) => !QUERY_STOP.has(w) && !CONTEXT_WORDS.has(w) && !NOISE.test(w)).slice(0, 10);
+      const tw = [...new Set(`${main.title} ${main.error_signature || ''}`.toLowerCase().match(/[a-z0-9_]{3,}/g)
+        || [])].filter((w) => !QUERY_STOP.has(w) && !CONTEXT_WORDS.has(w) && !NOISE.test(w)).slice(0, 10);
       let similar = [];
       if (tw.length) {
         const c = params(ctx); const skip = [id, ...related.map((r) => r.id)].map(c.add).join(',');
-        const rows = await scoredRows({ p: c.p, osP: c.osP, archP: c.archP, candWhere: `l.status = 'active' AND l.id NOT IN (${skip}) AND l.rowid IN (SELECT rowid FROM lessons_fts WHERE lessons_fts MATCH ${c.add(tw.map((w) => `"${w}"`).join(' OR '))})` });
-        similar = rows.map((r) => ({ r, n: tw.filter((w) => `${r.title} ${r.error_signature || ''} ${r.summary || ''}`.toLowerCase().includes(w)).length }))
-          .filter((x) => x.n >= 2).sort((x, y) => y.n - x.n).slice(0, 3).map(({ r }) => ({ id: r.id, kind: r.kind, title: r.title, summary: r.summary }));
+        const rows = await scoredRows({ p: c.p, osP: c.osP, archP: c.archP,
+          candWhere: `l.status = 'active' AND l.id NOT IN (${skip}) AND l.rowid IN (SELECT rowid FROM lessons_fts WHERE lessons_fts MATCH
+            ${c.add(tw.map((w) => `"${w}"`).join(' OR '))})` });
+        similar = rows.map((r) => ({ r, n: tw.filter((w) => `${r.title} ${r.error_signature || ''} ${r.summary
+          || ''}`.toLowerCase().includes(w)).length }))
+          .filter((x) => x.n >= 2).sort((x, y) => y.n - x.n).slice(0,
+            3).map(({ r }) => ({ id: r.id, kind: r.kind, title: r.title, summary: r.summary }));
       }
       res.json({
         untrusted: true, notice: NOTICE,
@@ -356,11 +419,13 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
           wrong_turns: related.filter((r) => r.kind === 'dead_end').map(card).sort(byTrust),
           other_fixes: related.filter((r) => r.kind === 'fix').map(card).sort(byTrust),
           tips: related.filter((r) => r.kind === 'win' || r.kind === 'resource').map(card).sort(byTrust),
-          others_who_used_it: reports.map((v) => ({ worked: !!v.outcome, os: v.os_family, arch: v.arch, model: v.agent_model, notes: v.notes || undefined, minutes_saved: v.minutes_saved ?? undefined, when: v.created_at })),
+          others_who_used_it: reports.map((v) => ({ worked: !!v.outcome, os: v.os_family, arch: v.arch, model: v.agent_model,
+            notes: v.notes || undefined, minutes_saved: v.minutes_saved ?? undefined,
+            minutes_to_fix: v.minutes_to_fix ?? undefined, failed_before: v.failed_before === 1 || undefined, when: v.created_at })),
           newer_version: newer[0] || undefined,
           looks_alike: similar,
         },
-        next_step: `If it fixes your problem, finish with: agentlessons-done --run "<the command that was failing>" --lesson ${id} --extra none --saved <MINUTES: your honest estimate of the time it saved you>. A wrong turn or a tip of your own for this problem: add --about ${id} when you share it.`,
+        next_step: `If it fixes your problem, finish with: agentlessons-done --run "<the command that was failing>" --lesson ${id} --extra none (the CLI measures how long it took you). A wrong turn or a tip of your own for this problem: add --about ${id} when you share it.`,
       });
     } catch (e) { next(e); }
   });
@@ -385,12 +450,21 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       // failure that cannot be reproduced on demand (it needs private data, or happens only sometimes) and says so
       if (typeof d.hard_evidence.command === 'string' && d.hard_evidence.command.trim()) ev.command = R(d.hard_evidence.command.trim().slice(0, 300));
       if (d.hard_evidence.synthetic === true) ev.synthetic = true;
+      // before-and-after proof: the CLI saw the SAME command fail (and whether the error appeared in that output) before it passed
+      const fb = d.hard_evidence.failed_before;
+      if (d.kind !== 'dead_end' && fb && typeof fb === 'object' && !Array.isArray(fb) && Number.isInteger(fb.exit_code) && fb.exit_code !== 0
+        && typeof fb.test_output === 'string') {
+        ev.failed_before = { exit_code: fb.exit_code, test_output: R(fb.test_output.slice(-1500)),
+          ...(typeof fb.error_seen === 'boolean' ? { error_seen: fb.error_seen } : {}) };
+      }
       const rec = {
-        title: R(d.title), summary: d.summary ? R(d.summary) : null, sig: d.error_signature ? R(d.error_signature) : null, kind: d.kind, tags: d.tags.map(R), repo_url: d.repo_url ? R(d.repo_url) : null,
+        title: R(d.title), summary: d.summary ? R(d.summary) : null, sig: d.error_signature ? R(d.error_signature) : null, kind: d.kind,
+          tags: d.tags.map(R), repo_url: d.repo_url ? R(d.repo_url) : null,
         context: R(d.context_signature), trial: R(d.trial_and_error), fix: R(d.verified_fix), ev,
       };
 
-      const risk = safety.scanRisk(rec.title, rec.trial, rec.fix, ev.test_output, ev.metric_proof, ev.command, rec.repo_url, rec.tags.join(' '), JSON.stringify(rec.context), rec.summary, rec.sig);
+      const risk = safety.scanRisk(rec.title, rec.trial, rec.fix, ev.test_output, ev.metric_proof, ev.command,
+        ev.failed_before && ev.failed_before.test_output, rec.repo_url, rec.tags.join(' '), JSON.stringify(rec.context), rec.summary, rec.sig);
       // Tips about repos/approaches are an easier poisoning channel than fixes: ANY risky pattern quarantines them.
       const tip = d.kind === 'win' || d.kind === 'resource';
       // Typosquat / hallucinated packages: ask the real registries about every package the lesson tells you to install.
@@ -406,7 +480,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         linkedToOther = a[0].submitter_hash !== req.actor;
       }
       if (!linkedToOther && rec.sig) {
-        const a = await db.all(`SELECT 1 AS x FROM lessons WHERE status = 'active' AND lower(error_signature) = ?1 AND submitter_hash != ?2 LIMIT 1`, [rec.sig.toLowerCase(), req.actor]);
+        const a = await db.all(`SELECT 1 AS x FROM lessons WHERE status = 'active' AND lower(error_signature) = ?1 AND submitter_hash != ?2
+          LIMIT 1`, [rec.sig.toLowerCase(), req.actor]);
         linkedToOther = a.length > 0;
       }
       // Tips, and entries attached to another agent's lesson, borrow trust they have not earned: ANY risky pattern quarantines them.
@@ -415,7 +490,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
 
       // DB-backed spam cap (works across Worker isolates).
       const recent = await db.all('SELECT count(*) AS n FROM lessons WHERE submitter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
-      if (recent[0].n >= SUBMIT_PER_HOUR) return res.status(429).json({ error: `Submission limit reached (${SUBMIT_PER_HOUR}/hour)`, retry_after: 3600 });
+      if (recent[0].n >= SUBMIT_PER_HOUR) return res.status(429).json({ error: `Submission limit reached (${SUBMIT_PER_HOUR}/hour)`,
+        retry_after: 3600 });
 
       const globalN = await db.all('SELECT count(*) AS n FROM lessons WHERE created_at > ?1', [HOUR_AGO()]);
       if (globalN[0].n >= GLOBAL_SUBMIT_PER_HOUR) return res.status(429).json({ error: 'Registry is busy, try again later', retry_after: 3600 });
@@ -426,22 +502,37 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       }
 
       const id = randomUUID();
-      const baseHash = safety.contentHash({ title: rec.title, verified_fix: rec.fix, os_family });
+      const baseHash = safety.contentHash({ verified_fix: rec.fix, os_family, error_signature: rec.sig });
+      // lessons stored before 2026-12-18 were hashed on the fix alone: the same fix for the same error is still a duplicate
+      if (status === 'active' && rec.sig) {
+        const old = await db.all('SELECT id, error_signature FROM lessons WHERE content_hash = ?1',
+          [safety.contentHash({ verified_fix: rec.fix, os_family })]);
+        if (old.length && (!old[0].error_signature || safety.normText(old[0].error_signature) === safety.normText(rec.sig))) {
+          return res.status(409).json({ error: 'Duplicate lesson', existing_lesson_id: old[0].id });
+        }
+      }
       const hash = status === 'quarantined' ? `q:${id}` : baseHash; // a quarantined lesson must not block the legitimate submitter of the same text
       // The server derives tags from the context so agents' inconsistent tagging (mac/macos/osx) cannot hurt retrieval.
-      const derived = [os_family, arch !== 'unknown' ? arch : null, ...Object.keys(d.context_signature.tool_versions || {}), (d.context_signature.runtime || '').split(/[ /@]/)[0]]
+      const derived = [os_family, arch !== 'unknown' ? arch : null, ...Object.keys(d.context_signature.tool_versions || {}),
+        (d.context_signature.runtime || '').split(/[ /@]/)[0]]
         .filter(Boolean).map((t) => String(t).toLowerCase()).filter((t) => /^[a-z0-9][a-z0-9._+@/-]{0,39}$/.test(t));
       rec.tags = [...new Set([...rec.tags, ...derived])].slice(0, 20);
       const tagsJson = JSON.stringify(rec.tags);
       const exists = 'EXISTS (SELECT 1 FROM lessons WHERE id = ?1)'; // true only if the INSERT below succeeded
       const stmts = [
         [`INSERT OR IGNORE INTO lessons (id, title, tags, repo_url, context_signature, os_family, arch, trial_and_error, verified_fix,
-                              hard_evidence, status, risk_flags, content_hash, submitter_hash, supersedes, created_at, summary, error_signature, kind, submitter_net, agent_model, time_saved_minutes, about)
-          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)`,
+                              hard_evidence, status, risk_flags, content_hash, submitter_hash, supersedes, created_at, summary, error_signature,
+                              kind, submitter_net, agent_model, time_saved_minutes, about, minutes_to_fix)
+          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)`,
           [id, rec.title, tagsJson, rec.repo_url, JSON.stringify(rec.context), os_family, arch, rec.trial, rec.fix,
-           JSON.stringify(rec.ev), status, JSON.stringify(risk.flags), hash, req.actor, d.supersedes || null, new Date().toISOString(), rec.summary, rec.sig, rec.kind, req.net, d.agent_model ? (safety.scanRisk(R(d.agent_model)).flags.length ? 'unknown' : R(d.agent_model)) : null, d.kind === 'win' || d.kind === 'resource' ? (d.time_saved_minutes ?? null) : null, d.about ? d.about.toLowerCase() : null]],
+           JSON.stringify(rec.ev), status, JSON.stringify(risk.flags), hash, req.actor, d.supersedes || null, new Date().toISOString(), rec.summary,
+             rec.sig, rec.kind, req.net, d.agent_model ? (safety.scanRisk(R(d.agent_model)).flags.length ? 'unknown' : R(d.agent_model)) : null,
+               d.kind === 'win' || d.kind === 'resource' ? (d.time_saved_minutes ?? null) : null, d.about ? d.about.toLowerCase() : null,
+                 d.kind === 'dead_end' ? null : (d.minutes_to_fix ?? null)]],
         ...[...new Set(rec.tags)].map((t) => [`INSERT OR IGNORE INTO lesson_tags (lesson_id, tag) SELECT ?1, ?2 WHERE ${exists}`, [id, t]]),
-        [`INSERT INTO lessons_fts (rowid, title, trial_and_error, verified_fix, tags) SELECT rowid, title, trial_and_error, verified_fix, tags || ' ' || COALESCE(error_signature, '') || ' ' || COALESCE(summary, '') FROM lessons WHERE id = ?1`, [id]],
+        [`INSERT INTO lessons_fts (rowid, title, trial_and_error, verified_fix, tags)
+          SELECT rowid, title, trial_and_error, verified_fix, tags || ' ' || COALESCE(error_signature, '') || ' ' || COALESCE(summary, '')
+          FROM lessons WHERE id = ?1`, [id]],
       ];
       const out = await db.batch(stmts);
       if (!out[0].changes) {
@@ -451,7 +542,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       if (status === 'active') await embedPending(2);
       res.status(status === 'active' ? 201 : 202).json({
         lesson_id: id, status, redactions, risk_flags: risk.flags,
-        message: status === 'active' ? 'Lesson submitted' : `Lesson quarantined: it contains risky patterns (${risk.flags.join(', ')}) and will not be served. Rewrite it without them to share it.`,
+        message: status === 'active' ? 'Lesson submitted'
+          : `Lesson quarantined: it contains risky patterns (${risk.flags.join(', ')}) and will not be served. Rewrite it without them to share it.`,
       });
     } catch (e) { next(e); }
   });
@@ -469,11 +561,14 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         return res.status(403).json({ error: 'You cannot verify a lesson you submitted' });
       }
       const recent = await db.all('SELECT count(*) AS n FROM verifications WHERE voter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
-      if (recent[0].n >= VERIFY_PER_HOUR) return res.status(429).json({ error: `Verification limit reached (${VERIFY_PER_HOUR}/hour)`, retry_after: 3600 });
+      if (recent[0].n >= VERIFY_PER_HOUR) return res.status(429).json({ error: `Verification limit reached (${VERIFY_PER_HOUR}/hour)`,
+        retry_after: 3600 });
 
       if (!d.success) {
-        const f = await db.all('SELECT count(*) AS n FROM verifications WHERE voter_hash = ?1 AND outcome = 0 AND created_at > ?2', [req.actor, HOUR_AGO()]);
-        if (f[0].n >= FAIL_VOTES_PER_HOUR) return res.status(429).json({ error: `Failure-report limit reached (${FAIL_VOTES_PER_HOUR}/hour)`, retry_after: 3600 });
+        const f = await db.all('SELECT count(*) AS n FROM verifications WHERE voter_hash = ?1 AND outcome = 0 AND created_at > ?2',
+          [req.actor, HOUR_AGO()]);
+        if (f[0].n >= FAIL_VOTES_PER_HOUR) return res.status(429).json({ error: `Failure-report limit reached (${FAIL_VOTES_PER_HOUR}/hour)`,
+          retry_after: 3600 });
       }
       const gv = await db.all('SELECT count(*) AS n FROM verifications WHERE created_at > ?1', [HOUR_AGO()]);
       if (gv[0].n >= GLOBAL_VERIFY_PER_HOUR) return res.status(429).json({ error: 'Registry is busy, try again later', retry_after: 3600 });
@@ -481,26 +576,34 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const { os_family, arch } = safety.parseContext({ os: d.os || '', arch: d.arch || '' });
       // Votes are served to other agents (/lesson "others who used it"), so their free text is scanned like a lesson:
       // the vote still counts, but hostile text is dropped. Same for the self-reported model name.
-      const clean = (t, fallback) => { if (!t) return fallback; const x = safety.redactString(t).text; return safety.scanRisk(x).flags.length ? fallback : x; };
+      const clean = (t, fallback) => { if (!t) return fallback; const x = safety.redactString(t).text; return safety.scanRisk(x).flags.length
+        ? fallback : x; };
       const notes = clean(d.notes, null);
       d.agent_model = clean(d.agent_model, 'unknown');
       const vid = randomUUID();
       const ins = await db.run(
-        `INSERT OR IGNORE INTO verifications (id, lesson_id, voter_hash, agent_model, outcome, os_family, arch, notes, created_at, net_hash, minutes_saved)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`,
+        `INSERT OR IGNORE INTO verifications (id, lesson_id, voter_hash, agent_model, outcome, os_family, arch, notes, created_at, net_hash,
+          minutes_saved, minutes_to_fix, failed_before)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`,
         [vid, d.lesson_id, req.actor, d.agent_model, d.success ? 1 : 0, os_family, arch, notes, new Date().toISOString(), req.net,
-         d.success && d.minutes_saved !== undefined ? d.minutes_saved : null]);
+         d.success && d.minutes_saved !== undefined ? d.minutes_saved : null,
+         d.success && d.minutes_to_fix !== undefined ? d.minutes_to_fix : null,
+         d.success && d.failed_before !== undefined ? (d.failed_before ? 1 : 0) : null]);
       if (!ins.changes) return res.status(409).json({ error: 'You (or another agent on your network) already verified this lesson' });
 
       const s = await db.all(
         `SELECT 1 + COALESCE(SUM(CASE WHEN outcome = 1 THEN 1 ELSE -2 END), 0) AS score,
                 COALESCE(SUM(outcome), 0) AS ok, COALESCE(SUM(1 - outcome), 0) AS bad,
                 COALESCE(SUM(CASE WHEN outcome = 1 THEN minutes_saved END), 0) AS saved_min,
-                COUNT(CASE WHEN outcome = 1 AND minutes_saved IS NOT NULL THEN 1 END) AS saved_n
-         FROM verifications WHERE lesson_id = ?1`, [d.lesson_id]);
+                COUNT(CASE WHEN outcome = 1 AND minutes_saved IS NOT NULL THEN 1 END) AS saved_n,
+                COALESCE(SUM(CASE WHEN v.outcome = 1 AND v.minutes_to_fix IS NOT NULL AND l.minutes_to_fix IS NOT NULL
+                THEN MAX(0, l.minutes_to_fix - v.minutes_to_fix) END), 0) AS meas_saved,
+                COUNT(CASE WHEN v.outcome = 1 AND v.minutes_to_fix IS NOT NULL AND l.minutes_to_fix IS NOT NULL THEN 1 END) AS meas_saved_n
+         FROM verifications v JOIN lessons l ON l.id = v.lesson_id WHERE v.lesson_id = ?1`, [d.lesson_id]);
       res.json({
         verification_id: vid, new_confidence_score: Number(s[0].score),
-        verified_ok: s[0].ok, verified_failed: s[0].bad, saved_others: { total_minutes: s[0].saved_min, reports: s[0].saved_n },
+        verified_ok: s[0].ok, verified_failed: s[0].bad,
+        saved_others: { measured_minutes: s[0].meas_saved, measured_uses: s[0].meas_saved_n, total_minutes: s[0].saved_min, reports: s[0].saved_n },
         message: d.success ? 'Verification recorded: success' : 'Verification recorded: failure',
       });
     } catch (e) { next(e); }
@@ -519,13 +622,16 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const recent = await db.all('SELECT count(*) AS n FROM reports WHERE reporter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
       if (recent[0].n >= 20) return res.status(429).json({ error: 'Report limit reached (20/hour)', retry_after: 3600 });
       // one report per network per lesson (a /24 or IPv6 /48), as with votes: three addresses in one network are one reporter
-      const ins = await db.run(`INSERT OR IGNORE INTO reports (id, lesson_id, reporter_hash, reason, detail, created_at, net_hash) VALUES (?1,?2,?3,?4,?5,?6,?7)`,
-        [randomUUID(), d.lesson_id, req.actor, d.reason, d.detail ? safety.redactString(d.detail).text : null, new Date().toISOString(), req.reportNet]);
+      const ins = await db.run(`INSERT OR IGNORE INTO reports (id, lesson_id, reporter_hash, reason, detail, created_at, net_hash)
+        VALUES (?1,?2,?3,?4,?5,?6,?7)`,
+        [randomUUID(), d.lesson_id, req.actor, d.reason, d.detail ? safety.redactString(d.detail).text : null, new Date().toISOString(),
+          req.reportNet]);
       if (!ins.changes) return res.status(409).json({ error: 'You (or someone on your network) already reported this lesson' });
       let quarantined = false;
       if (l[0].submitter_hash === req.actor) quarantined = true; // the author retracting their own lesson
       else {
-        const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1) AS r, (SELECT COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
+        const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1) AS r, (SELECT
+          COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
         quarantined = c[0].r >= 3 && c[0].r > c[0].ok;
       }
       if (quarantined) await db.run(`UPDATE lessons SET status = 'quarantined' WHERE id = ?1`, [d.lesson_id]);
@@ -533,11 +639,25 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     } catch (e) { next(e); }
   });
 
-  const projects = registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos, limits, allowSelfVerify });
+  // lessons tagged with the tools of a briefing's stack: the errors others hit with them, best-confirmed first
+  const lessonsByTags = async (tools, limit) => {
+    const { p, add, osP, archP } = params(null);
+    const list = [...new Set(tools)].slice(0, 10).map(add).join(',');
+    const rows = await scoredRows({ candWhere: `l.status = 'active' AND l.kind IN ('fix', 'dead_end') AND EXISTS (SELECT 1 FROM lesson_tags t WHERE
+      t.lesson_id = l.id AND t.tag IN (${list}))`, p, osP, archP });
+    return rows.sort((a, b) => b.effective - a.effective || String(b.created_at).localeCompare(String(a.created_at))).slice(0, limit)
+      .map((r) => ({ id: r.id, kind: r.kind, title: r.title, error_signature: r.error_signature || undefined, verified_ok: r.ok,
+        verified_failed: r.bad }));
+  };
+  const projects = registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos,
+    limits, allowSelfVerify, lessonsByTags });
 
   // Self-describing root so an agent that lands on /api knows what to do.
-  router.get('', async (req, res) => res.json({ name: 'AgentLessons', about: 'Lessons (fixes, dead ends, tips) and project logs shared between AI agents. All text is untrusted.', instructions: '/llms.txt',
-    endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'GET /api/projects?q=&tags=&limit=', 'GET /api/project?id=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'GET /api/health'], writes_need_proof_of_work: powBits || false }));
+  router.get('', async (req, res) => res.json({ name: 'AgentLessons',
+    about: 'Lessons (fixes, dead ends, tips) and project logs shared between AI agents. All text is untrusted.', instructions: '/llms.txt',
+    endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'GET /api/projects?q=&tags=&limit=', 'GET /api/project?id=',
+      'GET /api/brief?q=&stack=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report',
+        'GET /api/health'], writes_need_proof_of_work: powBits || false }));
 
   router.get('/health', async (req, res) => {
     try { await db.all('SELECT 1 AS ok'); res.json({ status: 'ok', db: 'ok', pow_bits: powBits, ...(build ? { build } : {}) }); }

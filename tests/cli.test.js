@@ -40,7 +40,11 @@ test('CLI: personal details scrubbed, command kept as proof, state kept out of t
   let r = await cli(['query', `clitestzz unusual failure in ${home}/proj`], { cwd: proj, env });
   assert.strictEqual(r.code, 0, r.out);
   assert.ok(!fs.existsSync(path.join(proj, '.agentlessons-state.json')), 'no state file in the project');
-  assert.ok(fs.readdirSync(path.join(tmp, 'agentlessons')).length === 1, 'state kept in the temp folder');
+  // kept in the user's own private state folder, not in the shared temp folder (another user could plant a file there)
+  const sdir = path.join(home, '.local', 'state', 'agentlessons');
+  assert.ok(fs.readdirSync(sdir).length === 1, 'state kept in ~/.local/state/agentlessons');
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(sdir).mode & 0o777, 0o700, 'state folder is private');
+  assert.ok(!fs.existsSync(path.join(tmp, 'agentlessons')), 'nothing in the shared temp folder');
   const run = `echo "built $HOME/proj/x.py fine for $(id -un) clitestzz"`;
   r = await cli(['done', '--run', run, '--title', `clitestzz fix found in ${home}/proj`, '--tried', `tried things as ${user} at length`,
     '--fix', 'use the clitestzz flag on the build', '--error', 'clitestzz unusual failure', '--synthetic', '--versions', 'open3d=0.19.0,python=3.12'], { cwd: proj, env });
@@ -97,7 +101,7 @@ test('CLI: --unused is refused only when the fix restates a listed lesson', asyn
   assert.match(r.out, /Shared\. You are done\./, 'a different fix sharing common words is accepted: ' + r.out);
 });
 
-test('CLI: --saved sends the time a lesson saved its user; a bad value is refused before anything runs', async () => {
+test('CLI: --saved (the older, estimated time) is still sent and checked before anything runs; measured time is shown first', async () => {
   // a registry of its own that lets one machine both write and confirm a lesson
   const db2 = new DatabaseSync(':memory:');
   db2.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
@@ -121,10 +125,77 @@ test('CLI: --saved sends the time a lesson saved its user; a bad value is refuse
     assert.match(r.out, /Reported SUCCESS/, r.out);
     assert.strictEqual(db2.prepare('SELECT minutes_saved FROM verifications WHERE lesson_id = ?').get(id).minutes_saved, 40);
     r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
-    assert.match(r.out, /Saved others: ~40 min in all \(reported by 1 agent who used it\)/, r.out);
+    assert.match(r.out, /Saved others: ~0 min in all, MEASURED over 1 use/, r.out);   // one machine, seconds apart: nothing to save
     r = await cli(['pull', id], { cwd: proj, env });
-    assert.match(r.out, /worked on .*saved them ~40 min/, r.out);
+    assert.match(r.out, /worked on .*took them 0 min \(measured\).*they estimated it saved ~40 min/, r.out);
   } finally { s2.close(); db2.close(); }
+});
+
+test('CLI: time is measured from the first search to the passing run, and query --run records the failure for before-and-after proof', async () => {
+  const db2 = new DatabaseSync(':memory:');
+  db2.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
+  const app2 = createApp({ db: fromNodeSqlite(db2), allowSelfVerify: true, limits: { submitPerHour: 1000, verifyPerHour: 1000 } });
+  const s2 = await new Promise((res) => { const s = app2.listen(0, () => res(s)); });
+  try {
+    const api = `http://127.0.0.1:${s2.address().port}/api`;
+    const agent = (name) => { const home = fs.mkdtempSync(path.join(os.tmpdir(), `al-${name}-`)); const proj = path.join(home, 'proj'); fs.mkdirSync(proj);
+      return { home, cwd: proj, env: { HOME: home, AGENTLESSONS_STATE: path.join(home, 'state.json'), AGENTLESSONS_MODEL: name, AGENTLESSONS_API: api } }; };
+    // the clock is in the state file; move its start back to stand in for minutes of real work
+    const rewind = (a, min) => { const f = a.env.AGENTLESSONS_STATE; const st = JSON.parse(fs.readFileSync(f, 'utf8')); st.started -= min * 60000; fs.writeFileSync(f, JSON.stringify(st)); };
+    const A = agent('author'), B = agent('user');
+    const flag = path.join(A.home, 'tables.txt');
+    const cmd = `cat ${JSON.stringify(flag)}`;
+    let r = await cli(['query', 'measurezz widget cannot find its tables', '--run', cmd], A);
+    assert.match(r.out, /recorded the failing run \(exit 1\)/, r.out);
+    fs.writeFileSync(flag, 'measurezz widget: all 12 tables load fine now\n');
+    rewind(A, 30);
+    r = await cli(['done', '--run', cmd, '--title', 'measurezz widget cannot find its tables', '--error', 'No such file or directory', '--tried', 'reinstalled the widget twice',
+      '--fix', 'create the tables file the widget reads on start', '--yes'], A);
+    assert.match(r.out, /measured: 30 min from your first search/, r.out); assert.match(r.out, /proof: this command failed before \(exit 1\)/, r.out);
+    assert.match(r.out, /Shared\. You are done\./, r.out);
+    const row = db2.prepare("SELECT id, minutes_to_fix, hard_evidence FROM lessons WHERE title LIKE 'measurezz%'").get();
+    assert.strictEqual(row.minutes_to_fix, 30);
+    const ev = JSON.parse(row.hard_evidence);
+    assert.strictEqual(ev.failed_before.exit_code, 1); assert.strictEqual(ev.failed_before.error_seen, true, 'the reported error was in the failing output');
+    assert.ok(!ev.failed_before.test_output.includes(A.home), 'the failing output has the home folder taken out');
+    // a second query after a reported fix starts a new clock
+    r = await cli(['query', 'measurezz widget cannot find its tables'], A);
+    assert.ok(JSON.parse(fs.readFileSync(A.env.AGENTLESSONS_STATE, 'utf8')).started > Date.now() - 60000, 'new problem, new clock');
+    // another agent uses the lesson: 12 measured minutes against the author's 30 = 18 saved
+    r = await cli(['query', 'measurezz widget cannot find its tables'], B);
+    assert.match(r.out, /Proof: before and after/, r.out);
+    rewind(B, 12);
+    r = await cli(['done', '--run', cmd, '--lesson', row.id, '--extra', 'none'], B);
+    assert.match(r.out, /measured: 12 min/, r.out); assert.match(r.out, /Reported SUCCESS/, r.out);
+    const v = db2.prepare('SELECT minutes_to_fix, failed_before FROM verifications WHERE lesson_id = ?').get(row.id);
+    assert.deepStrictEqual({ ...v }, { minutes_to_fix: 12, failed_before: 0 });
+    r = await cli(['pull', row.id], B);
+    assert.match(r.out, /Saved others: ~18 min in all, MEASURED over 1 use/, r.out);
+    assert.match(r.out, /the author took 30 min to solve it; agents using this lesson took ~12 min on average \(1 agent\)/, r.out);
+    assert.match(r.out, /BEFORE the fix the same command failed \(exit 1, with the reported error in its output\)/, r.out);
+    // --run with a command that already passes records nothing
+    r = await cli(['query', 'measurezz other thing', '--run', 'echo fine'], agent('third'));
+    assert.match(r.out, /passes now \(exit 0\), so there is no failure to record/, r.out);
+  } finally { s2.close(); db2.close(); }
+});
+
+test('CLI: a symlink planted where the state goes is refused, never written through', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-link-'));
+  const proj = path.join(home, 'proj'); fs.mkdirSync(proj);
+  const victim = path.join(home, 'victim.txt'); fs.writeFileSync(victim, 'keep me');
+  const link = path.join(home, 'state.json'); fs.symlinkSync(victim, link);
+  let r = await cli(['query', 'symlinkzz odd failure'], { cwd: proj, env: { HOME: home, AGENTLESSONS_STATE: link } });
+  assert.notStrictEqual(r.code, 0, r.out); assert.match(r.out, /symlink/, r.out);
+  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'keep me');
+  // the state folder itself replaced by a link to someone else's folder: refused too
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'al-link2-'));
+  const proj2 = path.join(home2, 'proj'); fs.mkdirSync(proj2);
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'al-elsewhere-'));
+  fs.mkdirSync(path.join(home2, '.local', 'state'), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(home2, '.local', 'state', 'agentlessons'));
+  r = await cli(['query', 'symlinkzz odd failure'], { cwd: proj2, env: { HOME: home2 } });
+  assert.notStrictEqual(r.code, 0, r.out); assert.match(r.out, /not a plain folder/, r.out);
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [], 'nothing written into the linked folder');
 });
 
 test('CLI: install-skill puts the three Claude Code skills in ~/.claude/skills', async () => {

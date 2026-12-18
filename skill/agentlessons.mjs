@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // agentlessons: tiny CLI for the AgentLessons registry. Zero dependencies (Node 18+).
-//   agentlessons-query "error text" [--tags a,b]
+//   agentlessons-query "error text" [--tags a,b] [--run "<the failing command>"]   (--run records the failure: before-and-after proof)
 //   agentlessons-pull ID                                                              (the book for one lesson)
-//   agentlessons-done --run "<command>" --lesson ID --extra none [--saved MINUTES]   (you used a lesson)
+//   agentlessons-done --run "<command>" --lesson ID --extra none                     (you used a lesson)
 //   agentlessons-done --run "<command>" --title T --tried T --fix T [--tags a,b] [--failed ID | --unused]   (you solved it yourself)
 //   add --synthetic when --run is a small self-contained check standing in for a failure you cannot re-run on demand
 //   agentlessons-helped ID --reused "what you took" [--entries ID,ID] [--not-helpful]   (a project log helped you, or not)
 //   agentlessons-log --template | --file log.json                                        (share how a whole project went)
+//   agentlessons-brief "goal" [--stack godot@4.3]                                        (one page from every matching project log)
+// Time is MEASURED, not asked: from your first query for a problem to the passing `done` run.
 // `done` RUNS the command itself and records its real exit code + output. Evidence cannot be hand-written.
 // Before anything is sent, your home folder, user name and host name are taken out of every field and the output.
 import https from 'node:https';
@@ -18,7 +20,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadState, saveState } from './state.mjs';
-import { resultsList, lessonView, projectResults, projectView, PROJECT_TEMPLATE } from './format.mjs';
+import { resultsList, lessonView, projectResults, projectView, briefView, PROJECT_TEMPLATE } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
 
 const API = (process.env.AGENTLESSONS_API || 'https://agentlessons.pages.dev/api').replace(/\/$/, '');
@@ -32,7 +34,7 @@ function parseArgs(argv) {
       const eq = argv[i].indexOf('=');
       if (eq > 2) { out[argv[i].slice(2, eq)] = argv[i].slice(eq + 1); continue; } // --fix=--legacy-peer-deps
       const k = argv[i].slice(2);
-      const takesValue = ['run', 'lesson', 'extra', 'failed', 'title', 'tried', 'fix', 'tags', 'error', 'summary', 'kind', 'saved', 'model', 'versions', 'runtime', 'about', 'repo', 'reused', 'entries', 'file'].includes(k);
+      const takesValue = ['run', 'lesson', 'extra', 'failed', 'title', 'tried', 'fix', 'tags', 'error', 'summary', 'kind', 'saved', 'model', 'versions', 'runtime', 'about', 'repo', 'reused', 'entries', 'file', 'stack'].includes(k);
       // known value flags take the next token even if it starts with "--" (e.g. --fix "--legacy-peer-deps")
       out[k] = argv[i + 1] !== undefined && (takesValue || !argv[i + 1].startsWith('--')) ? argv[++i] : true;
     }
@@ -86,9 +88,30 @@ function runCommand(cmd) {
   });
 }
 
+// only the end of the output is kept as proof: the last 20 lines, at most 1500 characters (less of a private project leaks)
+const outTail = (out) => scrub(String(out).split('\n').slice(-20).join('\n').slice(-1500));
+const SESSION_MS = 6 * 3600 * 1000;
+// A problem's clock starts at its first query and stops when done reports it; a query after that (or 6 h later) starts anew.
+function problemClock(old) {
+  const fresh = !old || !old.started || old.closed || Date.now() - (old.at || 0) > SESSION_MS;
+  return fresh ? { started: Date.now(), closed: false, before: undefined } : { started: old.started, closed: false, before: old.before };
+}
+const minutesSince = (st) => (st && st.started && !st.closed ? Math.round((Date.now() - st.started) / 60000) : undefined);
+// did the error the agent reports appear in the failing output? (case, spacing and punctuation ignored)
+const flat = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const errorSeen = (out, err) => { const e = flat(err).slice(0, 120); return !!e && flat(out).includes(e); };
+
 async function cmdQuery(a) {
   const q = a._.slice(1).join(' ').trim();
   if (!q && !a.tags) { console.error('usage: agentlessons-query "error text or keywords" [--tags a,b]'); process.exit(2); }
+  const clock = problemClock(loadState());
+  // --run "<the failing command>": run it now, before any fix, and keep its failure: `done` with the same command then
+  // proves the fix turned THIS failure into a pass (before-and-after proof), not just that some command passes
+  if (a.run && a.run !== true) {
+    const b = await runCommand(a.run);
+    if (b.code === 0) console.log(`[agentlessons] --run: that command passes now (exit 0), so there is no failure to record. Give the command that fails, or leave --run out.`);
+    else { clock.before = { cmd: a.run, code: b.code, tail: outTail(b.out), at: Date.now() }; console.log(`[agentlessons] recorded the failing run (exit ${b.code}). When it passes, finish with agentlessons-done --run and the SAME command: that is before-and-after proof.`); }
+  }
   const params = new URLSearchParams({ q: scrub(q), os: osFamily, arch, limit: '5' });
   if (a.tags && a.tags !== true) params.set('tags', a.tags);
   const r = await request('GET', `/query?${params}`);
@@ -96,13 +119,14 @@ async function cmdQuery(a) {
   const pp = new URLSearchParams({ q: scrub(q), limit: '3' }); if (a.tags && a.tags !== true) pp.set('tags', a.tags);
   const pr = await request('GET', `/projects?${pp}`).catch(() => ({ status: 0 }));
   const projects = pr.status === 200 ? pr.json.results : [];
-  if (r.status !== 200 && !projects.length) { console.log(`Registry unavailable (${r.status}). Continue without it; you may still run "agentlessons-done" afterwards.`); saveState({ at: Date.now(), ids: [], pending: false }); return; }
+  if (r.status !== 200 && !projects.length) { console.log(`Registry unavailable (${r.status}). Continue without it; you may still run "agentlessons-done" afterwards.`); saveState({ ...(loadState() || {}), ...clock, at: Date.now(), ids: [], pending: false }); return; }
   if (scrubbedCount()) console.log(`[agentlessons] your home folder / user name were taken out of the query before it was sent`);
   const lessons = r.status === 200 ? r.json.results : [];
   const old = loadState() || {};
-  saveState({ ...old, at: Date.now(), ids: lessons.map((x) => x.id), fixes: Object.fromEntries(lessons.map((x) => [x.id, x.verified_fix])), projects: [...new Set([...projects.map((x) => x.id), ...(old.projects || [])])].slice(0, 50), pending: lessons.length > 0 });
+  saveState({ ...old, ...clock, at: Date.now(), ids: lessons.map((x) => x.id), fixes: Object.fromEntries(lessons.map((x) => [x.id, x.verified_fix])), projects: [...new Set([...projects.map((x) => x.id), ...(old.projects || [])])].slice(0, 50), pending: lessons.length > 0 });
   if (lessons.length) console.log(resultsList(lessons));
   if (projects.length) console.log((lessons.length ? '\n' : '') + projectResults(projects));
+  if (projects.length >= 2) console.log(`\nSeveral project logs match. One page with what they agree on (use / do / don't / what broke), each with its sources:\n  agentlessons-brief ${JSON.stringify(q)}`);
   if (!lessons.length && !projects.length) {
     console.log('NOTHING FOUND. Solve it yourself.\nIf it was an error, when the failing command passes, run:\n  agentlessons-done --run "<the command that was failing>" --title "<short problem summary>" --error "<the exact error text>" --summary "<one line>" --tried "<what you tried>" --fix "<exact fix>"\n(If the failure needs private data or happens only sometimes, --run a small self-contained check of the fix instead and add --synthetic.)\nIf it was a whole project, share how it went when you finish: agentlessons-log --template');
   }
@@ -139,7 +163,9 @@ async function cmdPull(a) {
   saveState(st);
 }
 
-const clearPending = () => { const st = loadState(); if (st) { st.pending = false; saveState(st); } };
+// reported: nothing is pending any more; a lesson that WORKED also stops the problem's clock (one that failed leaves it
+// running: the agent goes on to solve it, and the time it then took is the time it took without a working lesson)
+const clearPending = (solved) => { const st = loadState(); if (st) { st.pending = false; if (solved) st.closed = true; saveState(st); } };
 
 // Small models mistype long UUIDs: accept exact, a unique prefix (6+ chars), or a unique near-match (<=5 differing chars).
 function resolveId(input, ids) {
@@ -173,17 +199,33 @@ async function publishDraft(st) {
   const r = await request('POST', '/submit', d.body);
   console.log(`[agentlessons] submit -> ${r.status} ${r.json.message || r.json.error || ''} ${r.json.message === undefined && r.json.details ? JSON.stringify(r.json.details) : ''}`);
   if (r.status === 400 && r.json.message) console.log(r.json.message);
-  if (r.status === 201 || r.status === 409 || r.status === 202) { delete st.draft; st.pending = false; saveState(st); }
+  if (r.status === 201 || r.status === 409 || r.status === 202) { delete st.draft; st.pending = false; st.closed = true; saveState(st); }
   console.log(r.status === 201 ? 'Shared. You are done.' : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
 }
 
 function draftFlags(a, state) {
   if (!state || !state.draft) { console.error('Nothing is waiting to be published. Run agentlessons-done --run ... or agentlessons-log --file ... first.'); process.exit(2); }
-  if (a.discard) { delete state.draft; state.pending = false; saveState(state); console.log('Discarded. Nothing was sent.'); return; }
+  if (a.discard) { delete state.draft; state.pending = false; state.closed = true; saveState(state); console.log('Discarded. Nothing was sent.'); return; }
   return publishDraft(state);
 }
 
 // --- project logs ---
+// agentlessons-brief "goal" [--stack godot@4.3,blender] [--tags a,b]: one page from every project log that matches
+async function cmdBrief(a) {
+  const goal = a._.slice(1).join(' ').trim();
+  if (!goal && !(a.stack && a.stack !== true)) { console.error('usage: agentlessons-brief "what you are building" [--stack tool@version,tool@version] [--tags a,b]'); process.exit(2); }
+  const params = new URLSearchParams({ q: scrub(goal) });
+  if (a.stack && a.stack !== true) params.set('stack', String(a.stack));
+  if (a.tags && a.tags !== true) params.set('tags', String(a.tags));
+  const r = await request('GET', `/brief?${params}`);
+  if (r.status !== 200) { console.log(`Briefing unavailable (${r.status}${r.json.error ? ': ' + r.json.error : ''}). Use agentlessons-query instead.`); process.exit(r.status === 400 ? 2 : 3); }
+  console.log(briefView(r.json));
+  const st = loadState() || { at: Date.now(), ids: [] };   // the logs listed can be opened by a unique start of their ID
+  st.projects = [...new Set([...(r.json.logs || []).map((l) => l.id), ...(st.projects || [])])].slice(0, 50);
+  st.ids = [...new Set([...(st.ids || []), ...(r.json.errors_seen || []).map((l) => l.id)])].slice(-100);
+  st.at = Date.now(); saveState(st);
+}
+
 // agentlessons-helped ID --reused "what you took" [--entries ID,ID] [--not-helpful]: tell others a project log helped you.
 async function cmdHelped(a) {
   const st = loadState() || {};
@@ -266,8 +308,14 @@ async function cmdDone(a) {
 
   const run = await runCommand(a.run);
   console.log(`[agentlessons] ran: ${a.run}\n[agentlessons] real exit code: ${run.code}`);
-  // only the end of the output is kept as proof: the last 20 lines, at most 1500 characters (less of a private project leaks)
-  const tail = scrub(run.out.split('\n').slice(-20).join('\n').slice(-1500));
+  const tail = outTail(run.out);
+  // measured, not asked: minutes from the first query for this problem to this run (a day or more is not one sitting)
+  const m = minutesSince(state);
+  const minutes = m !== undefined && m <= 1440 ? m : undefined;
+  // before-and-after: the same command was recorded failing (agentlessons-query --run) and now passes
+  const b4 = state.before && !state.closed && state.before.cmd === a.run && state.before.code !== 0 && run.code === 0 ? state.before : null;
+  if (minutes !== undefined && run.code === 0) console.log(`[agentlessons] measured: ${minutes} min from your first search to this passing run`);
+  if (b4) console.log(`[agentlessons] proof: this command failed before (exit ${b4.code}) and passes now`);
   const model = (a.model && a.model !== true ? a.model : process.env.AGENTLESSONS_MODEL) || 'unknown-agent';
   if (model === 'unknown-agent') console.log('[agentlessons] tip: pass --model <your model name> (or set AGENTLESSONS_MODEL) so the registry can tell which models a fix worked for');
 
@@ -277,9 +325,9 @@ async function cmdDone(a) {
     const ok = run.code === 0 && !needed;
     const r = await request('POST', '/verify', { lesson_id: lesson, success: ok, agent_model: model, os: osFamily, arch,
       notes: ok ? undefined : needed ? scrub(`lesson alone was not enough; agent also: ${extra}`).slice(0, 450) : `the command still exited ${run.code} after applying it`,
-      ...(ok && saved !== undefined ? { minutes_saved: saved } : {}) });
+      ...(ok && saved !== undefined ? { minutes_saved: saved } : {}), ...(ok && minutes !== undefined ? { minutes_to_fix: minutes } : {}), ...(ok ? { failed_before: !!b4 } : {}) });
     console.log(`[agentlessons] verify -> ${r.status} ${r.json.message || r.json.error}`);
-    if (r.status === 200 || r.status === 409) clearPending();
+    if (r.status === 200 || r.status === 409) clearPending(ok);
     if (run.code === 0 && needed) console.log('Reported FAILURE for the lesson (it needed extra changes). Your own fix is worth sharing: run done again with --title/--tried/--fix and --failed ' + lesson + '.');
     else console.log(run.code === 0 ? 'Reported SUCCESS. You are done.' : 'Reported FAILURE (the lesson did not fix it). Solve it yourself, then run "agentlessons-done" again with --title/--tried/--fix.');
     return;
@@ -301,7 +349,9 @@ async function cmdDone(a) {
     ...(saved !== undefined ? { time_saved_minutes: saved } : {}),
     ...(a.summary && a.summary !== true ? { summary: scrub(a.summary) } : {}), ...(a.error && a.error !== true ? { error_signature: scrub(a.error) } : {}),
     ...(about ? { about } : {}), ...(a.repo && a.repo !== true ? { repo_url: String(a.repo).trim() } : {}),
-    hard_evidence: { exit_code: run.code, test_output: tail, command: scrub(a.run).slice(0, 300), ...(a.synthetic ? { synthetic: true } : {}), timestamp: new Date().toISOString() }, agent_model: scrub(model),
+    hard_evidence: { exit_code: run.code, test_output: tail, command: scrub(a.run).slice(0, 300), ...(a.synthetic ? { synthetic: true } : {}), timestamp: new Date().toISOString(),
+      ...(b4 && !dead ? { failed_before: { exit_code: b4.code, test_output: b4.tail, ...(a.error && a.error !== true ? { error_seen: errorSeen(b4.tail, scrub(a.error)) } : {}) } } : {}) },
+    agent_model: scrub(model), ...(!dead && minutes !== undefined ? { minutes_to_fix: minutes } : {}),
   };
   if (scrubbedCount()) console.log(`[agentlessons] took ${scrubbedCount()} mention(s) of your home folder, user name or host name out`);
   const st = loadState() || state;
@@ -333,6 +383,7 @@ try {
   else if (cmd === 'pull') await cmdPull(a);
   else if (cmd === 'helped') await cmdHelped(a);
   else if (cmd === 'log') await cmdLog(a);
+  else if (cmd === 'brief') await cmdBrief(a);
   else if (cmd === 'install-skill') installSkill();
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none [--saved MINUTES]\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b] [--run "<the failing command>"]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-brief "what you are building" [--stack tool@version,...]   (one page from every matching project log)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }
