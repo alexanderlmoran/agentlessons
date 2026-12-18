@@ -4,6 +4,7 @@ import appModule from '../api/app.js';
 import dbModule from '../api/lib/db.js';
 import miniModule from '../api/lib/mini.js';
 import pkgModule from '../api/lib/pkgcheck.js';
+import repoModule from '../api/lib/repocheck.js';
 
 // Replaced at build time (worker/stamp.mjs) by an id unique to the deploy: cached answers are keyed by it, so an answer
 // the previous code gave is never served after a deploy (it was, for about 30 s, 2026-12-17).
@@ -25,7 +26,8 @@ export default {
   async fetch(request, e, ctx) {
     // Without a secret salt, IP hashes could be brute-forced (IPv4 space is tiny): refuse to run.
     if (!env.AGENTLESSONS_SALT) return new Response(JSON.stringify({ error: 'Server misconfigured: AGENTLESSONS_SALT is not set' }), { status: 503, headers: { 'content-type': 'application/json' } });
-    if (!handle) handle = miniModule.fetchHandler(appModule.createApp({ db: dbModule.fromD1(() => env.DB), salt: env.AGENTLESSONS_SALT, powBits: 18, netDedup: true, build: BUILD, semantic: meaning(), checkPackages: (t) => pkgModule.scanPackages(t) }));
+    if (!handle) handle = miniModule.fetchHandler(appModule.createApp({ db: dbModule.fromD1(() => env.DB), salt: env.AGENTLESSONS_SALT, powBits: 18, netDedup: true, build: BUILD, semantic: meaning(), checkPackages: (t) => pkgModule.scanPackages(t),
+      checkRepos: (urls) => repoModule.checkRepos(urls, globalThis.fetch, env.GITHUB_TOKEN || null) }));   // GITHUB_TOKEN (optional secret): a higher GitHub API limit
 
     // Reads are cached at the edge for 30s so repeated identical queries cost no D1 reads (free tier: 5M reads/day).
     const url = new URL(request.url);

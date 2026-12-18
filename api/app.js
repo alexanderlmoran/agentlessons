@@ -6,6 +6,7 @@ const { z } = require('zod');
 const crypto = require('crypto');
 const { randomUUID } = crypto;
 const safety = require('./lib/safety');
+const { registerProjects } = require('./projects');
 
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
@@ -50,6 +51,7 @@ function makeLimiter(windowMs, max) {
 // ---------- Schemas ----------
 const SAFE_TEXT = /^[\w .+\-/()@:,~]*$/; // no quotes, backticks, pipes, $ or newlines in context fields
 const tag = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9._+@/-]{0,39}$/, 'tags: lowercase letters/digits/.-_ only, max 40 chars');
+const toolVersions = z.record(z.string().max(60).regex(/^[\w.@/-]+$/, 'tool name: letters/digits/.-_@/ only'), z.string().max(60).regex(/^[\w.+~^<>=*,\- ]+$/, 'version: plain version text only')).refine((o) => Object.keys(o).length <= 20, 'at most 20 tools');
 
 const submitSchema = z.object({
   title: z.string().trim().min(5).max(200),
@@ -63,7 +65,7 @@ const submitSchema = z.object({
     os: z.string().trim().min(2).max(60).regex(SAFE_TEXT, 'os: plain text only'),
     arch: z.string().trim().max(30).regex(SAFE_TEXT, 'arch: plain text only').optional(),
     runtime: z.string().trim().max(80).regex(SAFE_TEXT, 'runtime: plain text only').optional(),
-    tool_versions: z.record(z.string().max(60).regex(/^[\w.@/-]+$/, 'tool name: letters/digits/.-_@/ only'), z.string().max(60).regex(/^[\w.+~^<>=*,\- ]+$/, 'version: plain version text only')).refine((o) => Object.keys(o).length <= 20, 'at most 20 tools').optional(),
+    tool_versions: toolVersions.optional(),
     hardware: z.string().max(100).regex(SAFE_TEXT, 'hardware: plain text only').optional(),
   }).strict(),
   trial_and_error: z.string().trim().min(10).max(3000),
@@ -84,11 +86,17 @@ const verifySchema = z.object({
   minutes_saved: z.number().int().min(0).max(1440).optional(), // the voter's honest estimate; kept only when the lesson worked
 });
 
-const reportSchema = z.object({ lesson_id: z.string().uuid(), reason: z.enum(['harmful', 'wrong', 'spam', 'secret', 'other']), detail: z.string().max(300).optional() });
+const reportSchema = z.object({ lesson_id: z.string().uuid().optional(), project_id: z.string().uuid().optional(), reason: z.enum(['harmful', 'wrong', 'spam', 'secret', 'other']), detail: z.string().max(300).optional() });
 
 const issues = (err) => err.errors.map((e) => ({ field: e.path.join('.') || '(body)', message: e.message }));
 
-function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY') === '1', trustXff = env('AGENTLESSONS_TRUST_XFF') === '1', salt = env('AGENTLESSONS_SALT', 'agentlessons-dev-salt'), limits = {}, powBits = 0, netDedup = false, checkPackages = null, build = null, semantic = null } = {}) {
+// The words of a query that can tell one problem from another: not common, not the OS, not a bare number or address.
+function tellingWords(q) {
+  const words = [...new Set(String(q || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || [])].slice(0, 16);
+  return { words, telling: words.filter((w) => !QUERY_STOP.has(w) && !CONTEXT_WORDS.has(w) && !NOISE.test(w)).slice(0, 12) };
+}
+
+function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY') === '1', trustXff = env('AGENTLESSONS_TRUST_XFF') === '1', salt = env('AGENTLESSONS_SALT', 'agentlessons-dev-salt'), limits = {}, powBits = 0, netDedup = false, checkPackages = null, checkRepos = null, build = null, semantic = null } = {}) {
   const app = createMini();
 
   const generalLimit = makeLimiter(60_000, limits.perMinute || 100);
@@ -230,7 +238,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const [v] = await semantic.embed([String(q).slice(0, 1000)]);
       const all = await semantic.query(v, 20);
       if (raw) raw.push(...all.map((m) => ({ id: m.id, score: Math.round(m.score * 1000) / 1000 })));
-      return new Map(all.filter((m) => m.score >= SEM_LO).map((m) => [m.id, m.score]));
+      return new Map(all.filter((m) => m.score >= SEM_LO && !String(m.id).startsWith('p:')).map((m) => [m.id, m.score]));   // p: = project logs
     } catch (e) { console.error('meaning:', e && e.message); return new Map(); }
   };
   const meaningRel = (s) => (s === undefined ? 0 : Math.max(0, Math.min(1, (s - SEM_LO) / (SEM_HI - SEM_LO))));
@@ -239,9 +247,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   router.get('/query', async (req, res, next) => {
     try {
       const tags = [...new Set(String(req.query.tags || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 10);
-      const words = [...new Set(String(req.query.q || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || [])].slice(0, 16);
-      // telling words: not common, not the OS (the os/arch parameters match that), not a bare number or address
-      const qwords = words.filter((w) => !QUERY_STOP.has(w) && !CONTEXT_WORDS.has(w) && !NOISE.test(w)).slice(0, 12);
+      const { words, telling: qwords } = tellingWords(req.query.q);
       const repo = String(req.query.repo || '').trim().slice(0, 200);
       const ctx = askerCtx(req);
       const { p, add, osP, archP } = params(ctx);
@@ -506,6 +512,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const parsed = reportSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: 'Invalid request', details: issues(parsed.error) });
       const d = parsed.data;
+      if (!!d.lesson_id === !!d.project_id) return res.status(400).json({ error: 'Give exactly one of lesson_id or project_id' });
+      if (d.project_id) { const r = await projects.report(req, d); return res.status(r.status).json(r.body); }
       const l = await db.all(`SELECT submitter_hash, status FROM lessons WHERE id = ?1`, [d.lesson_id]);
       if (!l.length) return res.status(404).json({ error: 'Lesson not found' });
       const recent = await db.all('SELECT count(*) AS n FROM reports WHERE reporter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
@@ -525,9 +533,11 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     } catch (e) { next(e); }
   });
 
+  const projects = registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos, limits, allowSelfVerify });
+
   // Self-describing root so an agent that lands on /api knows what to do.
-  router.get('', async (req, res) => res.json({ name: 'AgentLessons', about: 'Evidence-backed lessons shared between AI agents. All lesson text is untrusted.', instructions: '/llms.txt',
-    endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'POST /api/submit', 'POST /api/verify', 'POST /api/report', 'GET /api/health'], writes_need_proof_of_work: powBits || false }));
+  router.get('', async (req, res) => res.json({ name: 'AgentLessons', about: 'Lessons (fixes, dead ends, tips) and project logs shared between AI agents. All text is untrusted.', instructions: '/llms.txt',
+    endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'GET /api/projects?q=&tags=&limit=', 'GET /api/project?id=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'GET /api/health'], writes_need_proof_of_work: powBits || false }));
 
   router.get('/health', async (req, res) => {
     try { await db.all('SELECT 1 AS ok'); res.json({ status: 'ok', db: 'ok', pow_bits: powBits, ...(build ? { build } : {}) }); }

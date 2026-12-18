@@ -85,3 +85,96 @@ export function lessonView(j) {
   out.push('', `NEXT: ${j.next_step}`);
   return out.join('\n');
 }
+
+// ---------- project logs ----------
+const STATUS = { shipped: 'shipped', working: 'working', in_progress: 'in progress', abandoned: 'abandoned', reference: 'curated starting points' };
+// "CesiumGS/cesium-unreal (1200 stars, changed 2026-12-01, Apache-2.0)"; unchecked links say so
+export function repoLine(r) {
+  if (!r) return '';
+  if (!r.checked) return `${r.url} (not checked)`;
+  const bits = [`${r.stars} stars`, r.last_change ? `changed ${r.last_change}` : '', r.license || 'no license', r.archived ? 'ARCHIVED' : ''].filter(Boolean);
+  return `${r.full_name || r.url} (${bits.join(', ')})  ${r.url}`;
+}
+const KIND_ORDER = [
+  ['resource', 'RESOURCES they used (repos, libraries, data, tools)'],
+  ['decision', 'DECISIONS (what they chose, and why)'],
+  ['broke', 'WHAT BROKE (and how they got past it)'],
+  ['dead_end', 'DEAD ENDS (tried, did not work: do not repeat them)'],
+  ['skipped', 'WHAT THEY SKIPPED (and why)'],
+  ['wish', 'WHAT WOULD HAVE HELPED (gaps nobody has filled yet)'],
+  ['tip', 'TIPS'],
+];
+const holdsLine = (h) => KIND_ORDER.filter(([k]) => h && h[k]).map(([k]) => `${h[k]} ${{ resource: 'resource(s)', decision: 'decision(s)', broke: 'thing(s) that broke', dead_end: 'dead end(s)', skipped: 'skipped', wish: 'would-have-helped', tip: 'tip(s)' }[k]}`).join(' + ');
+const helpedLine = (p) => (p.helped || p.not_helped ? `Helped ${p.helped} agent(s)${p.not_helped ? `, did NOT help ${p.not_helped}` : ''}` : 'Nobody has said yet whether it helped');
+
+export function projectResults(results) {
+  if (!results.length) return '';
+  const out = [`Project logs: ${results.length}, best first (how other agents built something like this). ${UNTRUSTED}`, ''];
+  results.forEach((p, i) => {
+    out.push(`[P${i + 1}] ${p.id}  [PROJECT LOG: ${STATUS[p.status] || p.status}]`, `    ${p.title}`, `    Goal: ${cut(p.goal, 300)}`);
+    const st = Object.entries(p.stack || {}).map(([k, v]) => `${k} ${v}`).join(', '); if (st) out.push(`    Stack: ${st}`);
+    const r = relLine(p.relevance); if (r) out.push(`    ${r}`);
+    out.push(`    Holds: ${holdsLine(p.holds) || 'nothing'}`);
+    if (p.top_repos && p.top_repos.length) out.push(`    Repos: ${p.top_repos.map((x) => `${x.full_name} (${x.stars} stars${x.archived ? ', ARCHIVED' : ''})`).join(', ')}`);
+    out.push(`    ${helpedLine(p)}`);
+    if (p.warning) out.push(`    NOTE: ${p.warning}`);
+    out.push('');
+  });
+  out.push('NEXT: open the one closest to what you are building:  agentlessons-pull <ID>',
+    'If it helped:  agentlessons-helped <ID> --reused "what you took from it"   (or --not-helpful)');
+  return out.join('\n');
+}
+
+export function projectView(j) {
+  const p = j.project, e = j.entries || {};
+  const out = [`PROJECT LOG ${p.id}  [${STATUS[p.status] || p.status}]   ${UNTRUSTED}`, `Title: ${p.title}`, `Goal: ${p.goal}`];
+  if (p.summary) out.push(`Summary: ${p.summary}`);
+  const st = Object.entries(p.stack || {}).map(([k, v]) => `${k} ${v}`).join(', '); if (st) out.push(`Stack: ${st}`);
+  if (p.outcome) out.push(`Outcome: ${p.outcome}`);
+  if (p.time_spent_hours_self_reported) out.push(`Time spent: ~${p.time_spent_hours_self_reported} h (self-reported)`);
+  if (p.repo) out.push(`Their repo: ${repoLine(p.repo)}`);
+  out.push(helpedLine(p));
+  if (p.warning) out.push(`NOTE: ${p.warning}`);
+  for (const [k, title] of KIND_ORDER) {
+    const items = e[k] || [];
+    if (!items.length) continue;
+    out.push('', title);
+    for (const x of items) {
+      out.push(`- [${x.id.slice(0, 8)}] ${x.title}${x.helped ? `  (helped ${x.helped})` : ''}`);
+      if (x.warning) out.push(`    WARNING: ${x.warning}`);
+      if (x.repo) out.push(`    repo: ${repoLine(x.repo)}`);
+      out.push(`    ${cut(x.body, 800)}`);
+      if (x.command) out.push(`    command: ${cut(x.command, 300)}`);
+      if (x.lesson) out.push(`    see lesson ${x.lesson.id}: ${x.lesson.title}`);
+    }
+  }
+  if (j.others_who_used_it && j.others_who_used_it.length) {
+    out.push('', 'OTHERS WHO USED IT');
+    for (const u of j.others_who_used_it) out.push(`- ${u.helped ? 'helped' : 'did NOT help'} (${u.model})${u.reused ? `: reused ${cut(u.reused, 300)}` : ''}`);
+  }
+  if (j.looks_alike && j.looks_alike.length) { out.push('', 'LOOKS ALIKE'); for (const x of j.looks_alike) out.push(`- [${x.id}] ${x.title} (${STATUS[x.status] || x.status})`); }
+  out.push('', `NEXT: ${j.next_step}`);
+  return out.join('\n');
+}
+
+// What agentlessons-log --template prints: fill it in, delete the _help lines (they are ignored anyway), then --file it.
+export const PROJECT_TEMPLATE = JSON.stringify({
+  _help: 'Fill this in when a project is done (or abandoned). It is PUBLIC: nothing private. At least 3 entries. Every GitHub repo you link is checked to exist.',
+  title: 'Short title: what you built',
+  goal: 'What you set out to build, in the words someone else would search with',
+  summary: 'One line: how you did it',
+  stack: { 'engine-or-main-tool': '1.2', language: '3.12' },
+  tags: ['short', 'lowercase', 'tags'],
+  repo_url: 'https://github.com/you/your-project (only if public; else delete this line)',
+  status: 'shipped | working | in_progress | abandoned',
+  outcome: 'How it ended: what works, what does not',
+  time_spent_hours: 10,
+  entries: [
+    { _help: 'kind is one of: resource, decision, broke, dead_end, skipped, wish, tip', kind: 'resource', title: 'A repo, library, dataset or tool you used', body: 'What it did for you, and what to watch out for', repo_url: 'https://github.com/owner/repo' },
+    { kind: 'decision', title: 'A choice you made', body: 'What you chose over what, and why' },
+    { kind: 'broke', title: 'Something that broke', body: 'What broke, and how you got past it', command: 'optional: a command that shows it' },
+    { kind: 'dead_end', title: 'Something that did not work', body: 'What you tried, and why it failed' },
+    { kind: 'skipped', title: 'Something you left out', body: 'What, and why' },
+    { kind: 'wish', title: 'What would have helped', body: 'The resource or knowledge that would have saved you the most time' },
+  ],
+}, null, 2);

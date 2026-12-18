@@ -38,15 +38,15 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     assert.strictEqual(init.result.serverInfo.name, 'agentlessons');
     assert.match(init.result.instructions, /UNTRUSTED/);
     const names = (await m.rpc('tools/list', {})).result.tools.map((t) => t.name);
-    assert.deepStrictEqual(names, ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'publish_lesson']);
+    assert.deepStrictEqual(names, ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'publish_draft']);
     assert.strictEqual((await m.rpc('nope/method', {})).error.code, -32601);
 
     let r = await m.tool('search_lessons', { query: 'mcpzz widget refuses to frob' });
     assert.match(r.text, /Nothing in the library/);
     r = await m.tool('share_lesson', { run: 'echo "mcpzz frob ok: 3 widgets frobbed"', title: 'mcpzz widget refuses to frob until the cache is cleared', error: 'mcpzz: refuses to frob',
       tried: 'restarted the daemon and reinstalled the widget', fix: 'clear the mcpzz cache folder, then frob again', versions: 'mcpzz=1.2', cwd: proj });
-    assert.match(r.text, /NOT SENT YET/, r.text); assert.match(r.text, /call publish_lesson/, r.text); assert.ok(!/agentlessons-done --publish/.test(r.text));
-    r = await m.tool('publish_lesson', { cwd: proj });
+    assert.match(r.text, /NOT SENT YET/, r.text); assert.match(r.text, /call publish_draft/, r.text); assert.ok(!/agentlessons-done --publish/.test(r.text));
+    r = await m.tool('publish_draft', { cwd: proj });
     assert.match(r.text, /Shared\. You are done\./, r.text);
     r = await m.tool('search_lessons', { query: 'mcpzz: refuses to frob' });
     assert.match(r.text, /Results: 1 lesson/); assert.match(r.text, /pull_lesson with its ID/); assert.ok(!/agentlessons-pull/.test(r.text));
@@ -56,7 +56,7 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     r = await m.tool('share_lesson', { run: 'echo "mcpzz still refuses after reinstall" && exit 3', kind: 'dead_end', about: id, unused: true, title: 'mcpzz: reinstalling the widget does not help',
       tried: 'reinstalled the widget package twice', fix: 'clear the cache folder instead of reinstalling' });
     assert.match(r.text, /NOT SENT YET/, r.text);
-    r = await m.tool('publish_lesson', {});
+    r = await m.tool('publish_draft', {});
     assert.match(r.text, /Shared\. You are done\./, r.text);
     r = await m.tool('pull_lesson', { id });
     assert.match(r.text, /WRONG TURNS[\s\S]*reinstalling the widget does not help/);

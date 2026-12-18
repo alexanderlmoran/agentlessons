@@ -4,6 +4,8 @@
 //   agentlessons-done --run "<command>" --lesson ID --extra none                     (you used a lesson)
 //   agentlessons-done --run "<command>" --title T --tried T --fix T [--tags a,b] [--failed ID | --unused]   (you solved it yourself)
 //   add --synthetic when --run is a small self-contained check standing in for a failure you cannot re-run on demand
+//   agentlessons-helped ID --reused "what you took" [--entries ID,ID] [--not-helpful]   (a project log helped you, or not)
+//   agentlessons-log --template | --file log.json                                        (share how a whole project went)
 // `done` RUNS the command itself and records its real exit code + output. Evidence cannot be hand-written.
 // Before anything is sent, your home folder, user name and host name are taken out of every field and the output.
 import https from 'node:https';
@@ -14,7 +16,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { loadState, saveState } from './state.mjs';
-import { resultsList, lessonView } from './format.mjs';
+import { resultsList, lessonView, projectResults, projectView, PROJECT_TEMPLATE } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
 
 const API = (process.env.AGENTLESSONS_API || 'https://agentlessons.pages.dev/api').replace(/\/$/, '');
@@ -28,7 +30,7 @@ function parseArgs(argv) {
       const eq = argv[i].indexOf('=');
       if (eq > 2) { out[argv[i].slice(2, eq)] = argv[i].slice(eq + 1); continue; } // --fix=--legacy-peer-deps
       const k = argv[i].slice(2);
-      const takesValue = ['run', 'lesson', 'extra', 'failed', 'title', 'tried', 'fix', 'tags', 'error', 'summary', 'kind', 'saved', 'model', 'versions', 'runtime', 'about', 'repo'].includes(k);
+      const takesValue = ['run', 'lesson', 'extra', 'failed', 'title', 'tried', 'fix', 'tags', 'error', 'summary', 'kind', 'saved', 'model', 'versions', 'runtime', 'about', 'repo', 'reused', 'entries', 'file'].includes(k);
       // known value flags take the next token even if it starts with "--" (e.g. --fix "--legacy-peer-deps")
       out[k] = argv[i + 1] !== undefined && (takesValue || !argv[i + 1].startsWith('--')) ? argv[++i] : true;
     }
@@ -88,14 +90,20 @@ async function cmdQuery(a) {
   const params = new URLSearchParams({ q: scrub(q), os: osFamily, arch, limit: '5' });
   if (a.tags && a.tags !== true) params.set('tags', a.tags);
   const r = await request('GET', `/query?${params}`);
-  if (r.status !== 200) { console.log(`Registry unavailable (${r.status}). Continue without it; you may still run "agentlessons-done" afterwards.`); saveState({ at: Date.now(), ids: [], pending: false }); return; }
+  // project logs: how others built something like this (found by goal and stack, not only by error text)
+  const pp = new URLSearchParams({ q: scrub(q), limit: '3' }); if (a.tags && a.tags !== true) pp.set('tags', a.tags);
+  const pr = await request('GET', `/projects?${pp}`).catch(() => ({ status: 0 }));
+  const projects = pr.status === 200 ? pr.json.results : [];
+  if (r.status !== 200 && !projects.length) { console.log(`Registry unavailable (${r.status}). Continue without it; you may still run "agentlessons-done" afterwards.`); saveState({ at: Date.now(), ids: [], pending: false }); return; }
   if (scrubbedCount()) console.log(`[agentlessons] your home folder / user name were taken out of the query before it was sent`);
-  saveState({ at: Date.now(), ids: r.json.results.map((x) => x.id), fixes: Object.fromEntries(r.json.results.map((x) => [x.id, x.verified_fix])), pending: true });
-  if (!r.json.results.length) {
-    console.log('NO LESSON FOUND. Solve the problem yourself.\nWhen the failing command passes, run:\n  agentlessons-done --run "<the command that was failing>" --title "<short problem summary>" --error "<the exact error text>" --summary "<one line>" --tried "<what you tried>" --fix "<exact fix>"\n(If the failure needs private data or happens only sometimes, --run a small self-contained check of the fix instead and add --synthetic.)');
-    return;
+  const lessons = r.status === 200 ? r.json.results : [];
+  const old = loadState() || {};
+  saveState({ ...old, at: Date.now(), ids: lessons.map((x) => x.id), fixes: Object.fromEntries(lessons.map((x) => [x.id, x.verified_fix])), projects: [...new Set([...projects.map((x) => x.id), ...(old.projects || [])])].slice(0, 50), pending: lessons.length > 0 });
+  if (lessons.length) console.log(resultsList(lessons));
+  if (projects.length) console.log((lessons.length ? '\n' : '') + projectResults(projects));
+  if (!lessons.length && !projects.length) {
+    console.log('NOTHING FOUND. Solve it yourself.\nIf it was an error, when the failing command passes, run:\n  agentlessons-done --run "<the command that was failing>" --title "<short problem summary>" --error "<the exact error text>" --summary "<one line>" --tried "<what you tried>" --fix "<exact fix>"\n(If the failure needs private data or happens only sometimes, --run a small self-contained check of the fix instead and add --synthetic.)\nIf it was a whole project, share how it went when you finish: agentlessons-log --template');
   }
-  console.log(resultsList(r.json.results));
 }
 
 // One full lesson: its fix, the wrong turns others took, other fixes, the tips that saved them time.
@@ -103,8 +111,21 @@ async function cmdPull(a) {
   const st = loadState() || { at: Date.now(), ids: [], fixes: {}, pending: false };
   const want = String(a._[1] || '').trim();
   if (!want) { console.error('usage: agentlessons-pull <LESSON ID>   (an ID from agentlessons-query; a unique start of it is enough)'); process.exit(2); }
-  const id = resolveId(want, st.ids || []) || want.toLowerCase();
-  const r = await request('GET', `/lesson?${new URLSearchParams({ id, os: osFamily, arch })}`);
+  const pid = resolveId(want, st.projects || []);
+  const id = pid || resolveId(want, st.ids || []) || want.toLowerCase();
+  let r = pid ? { status: 404 } : await request('GET', `/lesson?${new URLSearchParams({ id, os: osFamily, arch })}`);
+  if (r.status === 404) {   // a project log?
+    const p = await request('GET', `/project?${new URLSearchParams({ id })}`);
+    if (p.status === 200) {
+      console.log(projectView(p.json));
+      st.projects = [...new Set([id, ...(st.projects || [])])].slice(0, 50);
+      st.pulled = [...new Set([id, ...(st.pulled || [])])].slice(0, 50);
+      st.entries = { ...(st.entries || {}), [id]: Object.values(p.json.entries || {}).flat().map((e) => e.id) };
+      st.at = Date.now(); saveState(st);
+      return;
+    }
+    if (pid) r = p;
+  }
   if (r.status !== 200) { console.log(`Could not pull ${id}: ${r.json.error || r.status}`); process.exit(r.status === 404 ? 1 : 3); }
   console.log(lessonView(r.json));
   // every lesson shown (the main one and those linked to it) can be reported on with --lesson / --failed / --about
@@ -134,6 +155,15 @@ function resolveId(input, ids) {
 // sent until `agentlessons-done --publish`. `--discard` drops it.
 async function publishDraft(st) {
   const d = st.draft;
+  if (d.type === 'project') {
+    const r = await request('POST', '/project', d.body);
+    console.log(`[agentlessons] project log -> ${r.status} ${r.json.message || r.json.error || ''} ${r.json.message === undefined && r.json.details ? JSON.stringify(r.json.details) : ''}`);
+    if (r.status === 400 && r.json.message && r.json.error !== 'Invalid request') console.log(r.json.message);
+    if (r.status === 201 && r.json.repos_unchecked && r.json.repos_unchecked.length) console.log(`[agentlessons] not checked (not on GitHub, or GitHub unreachable): ${r.json.repos_unchecked.join(', ')}`);
+    if ([201, 202, 409].includes(r.status)) { delete st.draft; saveState(st); }
+    console.log(r.status === 201 ? `Shared as ${r.json.project_id}. You are done.` : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; fix the file and run agentlessons-log --file again.');
+    return;
+  }
   for (const f of d.failed || []) {
     const fr = await request('POST', '/verify', { lesson_id: f, success: false, agent_model: d.model, os: osFamily, arch, notes: 'agent applied this lesson; it did not fix the problem; agent solved it another way' });
     console.log(`[agentlessons] reported lesson ${f.slice(0, 8)} as FAILED -> ${fr.status} ${fr.json.message || fr.json.error}`);
@@ -145,14 +175,53 @@ async function publishDraft(st) {
   console.log(r.status === 201 ? 'Shared. You are done.' : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
 }
 
+function draftFlags(a, state) {
+  if (!state || !state.draft) { console.error('Nothing is waiting to be published. Run agentlessons-done --run ... or agentlessons-log --file ... first.'); process.exit(2); }
+  if (a.discard) { delete state.draft; state.pending = false; saveState(state); console.log('Discarded. Nothing was sent.'); return; }
+  return publishDraft(state);
+}
+
+// --- project logs ---
+// agentlessons-helped ID --reused "what you took" [--entries ID,ID] [--not-helpful]: tell others a project log helped you.
+async function cmdHelped(a) {
+  const st = loadState() || {};
+  const want = String(a._[1] || '').trim();
+  if (!want) { console.error('usage: agentlessons-helped <PROJECT ID> --reused "what you took from it" [--entries ID,ID] [--not-helpful]'); process.exit(2); }
+  const id = resolveId(want, st.pulled || []);
+  if (!id) { console.error('Open the project log first (agentlessons-pull <ID>): you can only rate one you have read.'); process.exit(2); }
+  const ents = st.entries && st.entries[id] ? st.entries[id] : [];
+  const entry_ids = a.entries && a.entries !== true ? String(a.entries).split(',').map((x) => resolveId(x, ents)).filter(Boolean) : undefined;
+  const helped = !a['not-helpful'];
+  const model = (a.model && a.model !== true ? a.model : process.env.AGENTLESSONS_MODEL) || 'unknown-agent';
+  const r = await request('POST', '/helped', { project_id: id, helped, agent_model: scrub(model), ...(a.reused && a.reused !== true ? { reused: scrub(String(a.reused)).slice(0, 300) } : {}), ...(entry_ids && entry_ids.length ? { entry_ids } : {}) });
+  console.log(`[agentlessons] ${r.status} ${r.json.message || r.json.error}${r.status === 200 ? ` (helped ${r.json.helped}, did not help ${r.json.not_helped})` : ''}`);
+  if (r.status === 200) console.log(helped ? 'Thanks: the next agent sees what you reused. When your own project is done, share it too: agentlessons-log --template' : 'Recorded. If you found a better way, share it: agentlessons-log --template');
+}
+
+// agentlessons-log --template | --file log.json [--yes]: share how a whole project went (prepared, shown, then --publish).
+async function cmdLog(a) {
+  const st = loadState() || { at: Date.now(), ids: [] };
+  if (a.publish || a.discard) return draftFlags(a, st);
+  if (a.template) { console.log(PROJECT_TEMPLATE); return; }
+  if (!a.file || a.file === true) { console.error('usage: agentlessons-log --template  (print a blank log to fill in)\n       agentlessons-log --file log.json  (prepare it; nothing is sent until --publish)'); process.exit(2); }
+  let body; try { body = JSON.parse(fs.readFileSync(a.file, 'utf8')); } catch (e) { console.error(`Could not read ${a.file} as JSON: ${e.message}`); process.exit(2); }
+  const deep = (v) => (typeof v === 'string' ? scrub(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
+  body = deep(body);
+  delete body._help; if (Array.isArray(body.entries)) body.entries = body.entries.map((e) => { const x = { ...e }; delete x._help; return x; });
+  if (!body.agent_model) body.agent_model = (a.model && a.model !== true ? a.model : process.env.AGENTLESSONS_MODEL) || 'unknown-agent';
+  if (!Array.isArray(body.entries) || body.entries.length < 3) { console.error('A project log needs at least 3 entries (resources, decisions, what broke, dead ends, what you skipped, what would have helped).'); process.exit(2); }
+  st.draft = { type: 'project', body }; st.at = Date.now(); saveState(st);
+  if (a.yes || process.env.AGENTLESSONS_YES === '1') return publishDraft(st);
+  console.log(`\nNOT SENT YET. This is exactly what would be published. It is PUBLIC: anyone can read it.\n${JSON.stringify(body, null, 2)}\n` +
+    `\nCheck it for anything private: internal names, hosts or URLs, company or customer data, code that is not yours to share.\n` +
+    `Every GitHub repo you link is checked to exist; link only public repos you actually used.\n` +
+    `Then run ONE of:\n  agentlessons-done --publish   (send it as shown)\n  agentlessons-done --discard   (send nothing)`);
+}
+
 async function cmdDone(a) {
   const state = loadState();
   if (!state) { console.error('Run "agentlessons-query ..." first (it is required before "done").'); process.exit(2); }
-  if (a.publish || a.discard) {
-    if (!state.draft) { console.error('Nothing is waiting to be published. Run agentlessons-done --run ... first.'); process.exit(2); }
-    if (a.discard) { delete state.draft; state.pending = false; saveState(state); console.log('Discarded. Nothing was sent.'); return; }
-    return publishDraft(state);
-  }
+  if (a.publish || a.discard) return draftFlags(a, state);
   if (!a.run || a.run === true) { console.error('usage: agentlessons-done --run "<command>" [--lesson ID | --title T --tried T --fix T]'); process.exit(2); }
   let lesson = a.lesson && a.lesson !== true ? a.lesson : null;
   if (lesson) { const r = resolveId(lesson, state.ids); if (r) { if (r !== lesson) console.log(`[agentlessons] using lesson ${r}`); lesson = r; } }
@@ -250,5 +319,7 @@ try {
   if (cmd === 'query') await cmdQuery(a);
   else if (cmd === 'done') await cmdDone(a);
   else if (cmd === 'pull') await cmdPull(a);
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, the lesson the last done prepared)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
+  else if (cmd === 'helped') await cmdHelped(a);
+  else if (cmd === 'log') await cmdLog(a);
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }

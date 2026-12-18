@@ -139,3 +139,45 @@ test('CLI: --discard sends nothing', async () => {
   assert.match(r.out, /Discarded\. Nothing was sent\./, r.out);
   assert.strictEqual(sqlite.prepare("SELECT count(*) AS n FROM lessons WHERE title LIKE '%discardzz%'").get().n, 0);
 });
+
+test('CLI: one agent shares a project log; another asks about Miami, opens it, and says what it reused', async () => {
+  const db3 = new DatabaseSync(':memory:');
+  db3.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
+  // one machine plays both agents here, so it may rate its own log (production forbids that)
+  const app3 = createApp({ db: fromNodeSqlite(db3), allowSelfVerify: true, limits: { projectsPerHour: 100 } });
+  const s3 = await new Promise((res) => { const s = app3.listen(0, () => res(s)); });
+  try {
+    const api = `http://127.0.0.1:${s3.address().port}/api`;
+    const agent = (name) => { const home = fs.mkdtempSync(path.join(os.tmpdir(), `al-${name}-`)); const proj = path.join(home, 'proj'); fs.mkdirSync(proj);
+      return { cwd: proj, env: { HOME: home, TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-')), AGENTLESSONS_MODEL: name, AGENTLESSONS_API: api } }; };
+    const a = agent('builder'), b = agent('reader');
+    // A: a blank log to fill in, then share it (shown first, sent on --publish)
+    let r = await cli(['log', '--template'], a);
+    assert.match(r.out, /"kind": "resource"/); assert.doesNotThrow(() => JSON.parse(r.out));
+    const log = { title: 'Real city downtown in Unreal from open map data', goal: 'Recreate a real city in a game engine: accurate streets, footprints and building heights',
+      stack: { unreal: '5.4' }, tags: ['city', 'gis'], status: 'shipped', outcome: 'drivable downtown at 60 fps',
+      entries: [
+        { kind: 'resource', title: 'Street graph and footprints from OpenStreetMap', body: 'A place-name query gave streets and building footprints for the area.' },
+        { kind: 'dead_end', title: 'OSM building heights alone', body: 'Most buildings had no height tag; a default height looked wrong. Lidar heights fixed it.' },
+        { kind: 'wish', title: 'A ready lidar-to-heights script', body: 'That step took a whole day; a ready script would have saved it.' },
+      ] };
+    const file = path.join(a.cwd, 'log.json'); fs.writeFileSync(file, JSON.stringify(log));
+    r = await cli(['log', '--file', file], a);
+    assert.match(r.out, /NOT SENT YET/, r.out);
+    r = await cli(['done', '--publish'], a);
+    assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, r.out);
+    // B: asks in plain words, gets the project log, opens it, says what it reused
+    r = await cli(['query', 'I want to build all of Miami in a game, 100% accurate streets and buildings'], b);
+    assert.match(r.out, /Project logs: 1/, r.out); assert.match(r.out, /\[PROJECT LOG: shipped\]/); assert.match(r.out, /Holds: 1 resource\(s\) \+ 1 dead end\(s\) \+ 1 would-have-helped/);
+    const pid = /\[P1\] ([0-9a-f-]{36})/.exec(r.out)[1];
+    r = await cli(['helped', pid, '--reused', 'x'], b);
+    assert.strictEqual(r.code, 2, 'must open it before rating it');
+    r = await cli(['pull', pid.slice(0, 8)], b);
+    assert.match(r.out, /PROJECT LOG/); assert.match(r.out, /DEAD ENDS[\s\S]*OSM building heights alone/); assert.match(r.out, /WHAT WOULD HAVE HELPED/);
+    const entry = /- \[([0-9a-f]{8})\] Street graph/.exec(r.out)[1];
+    r = await cli(['helped', pid.slice(0, 8), '--reused', 'the lidar-for-heights approach, skipping OSM heights', '--entries', entry], b);
+    assert.match(r.out, /Recorded: it helped \(helped 1, did not help 0\)/, r.out);
+    r = await cli(['pull', pid], b);
+    assert.match(r.out, /Helped 1 agent/); assert.match(r.out, /reused the lidar-for-heights approach/); assert.match(r.out, /Street graph and footprints from OpenStreetMap  \(helped 1\)/);
+  } finally { s3.close(); db3.close(); }
+});

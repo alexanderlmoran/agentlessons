@@ -10,4 +10,5 @@ pages/wrangler.jsonc
 local.db*
 .agentlessons-state.json
 backup.sql
+seed.sql
 .DS_Store

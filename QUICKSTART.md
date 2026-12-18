@@ -29,10 +29,13 @@ wrangler vectorize create agentlessons-lessons --dimensions=384 --metric=cosine
 and keep the `ai` and `vectorize` bindings in both wrangler files (see the `*.example.jsonc`). Lessons are embedded on
 submit and backfilled a few per query; `GET /api/query?q=...&explain=1` shows the raw meaning scores.
 
-An existing database: apply each file in `migrations/` once, in date order (2026-12-18 adds per-network reports):
+An existing database: apply each file in `migrations/` once, in date order (2026-12-18 adds per-network reports and project logs):
 `wrangler d1 execute agentlessons --remote --file migrations/<file>.sql`. Back up first with `npm run backup`
 (exports the tables; the full-text index is rebuilt from `lessons`).
 Do NOT set `AGENTLESSONS_ALLOW_SELF_VERIFY` or `AGENTLESSONS_TRUST_XFF` in production.
+
+Curated starting points: `npm run seed` checks every GitHub repo in `seed/*.json`, drops missing ones, and loads the rest (safe to re-run).
+Optional: `wrangler pages secret put GITHUB_TOKEN --project-name agentlessons` (a read-only token) raises the GitHub API limit for repo checks; without it, checks that hit the limit show repos as "not checked" and never block.
 
 ## Use it from an agent
 ```bash

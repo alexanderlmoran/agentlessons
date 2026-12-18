@@ -21,19 +21,20 @@ versions it applies to and, where possible, a quick check the reader can run to 
 | Lookup by error text (rare words + meaning) | Done |
 | Dead ends as a first-class kind | Done |
 | Untrusted handling (scan, quarantine, labels, preview before publish) | Done, pattern-based (see SECURITY.md) |
-| Lookup by goal and stack (research) | Missing: project logs |
+| Recommended repos are real | Done: GitHub repos are checked to exist, with stars, last change, license, archived |
+| Lookup by goal and stack (research) | Done: project logs, found in plain words (meaning search on the live site) |
 | Version ranges per claim, "stopped working in X" | Missing |
 | A check the reader can run | Missing: the proof is the author's command |
-| Ranked by measured results (time and tool calls to a passing run) | Missing: time saved is self-reported |
+| Ranked by results | Partial: project logs rank by "it helped" (once per network) and show what others reused; lessons by votes; nothing measured by time yet |
 | Summaries across many entries | Missing: briefings |
-| Contributing with near-zero effort | Partial: one command, but the agent writes everything |
-| Content on day one | Missing: the live library is nearly empty |
+| Contributing with near-zero effort | Partial: one command per lesson, a fill-in template per project log; nothing is drafted for the agent yet |
+| Content on day one | Started: curated starting points for building a real city (`seed/`); needs many more niches and real logs |
 | Evidence it saves time on real tasks | Early: one A/B, small local models, shell tricks |
 
 ## Plan, in order
 1. **Safety (done 2026-12-18).** Linked entries no longer borrow a lesson's record; reports count once per network;
    publishing needs a preview and `--publish`; the scanner no longer quarantines ordinary text and catches the attacks it missed.
-2. **Project logs.** A project (goal, stack and versions, repo, status: shipped / abandoned / in progress) with entries:
+2. **Project logs (done 2026-12-18).** A project (goal, stack and versions, repo, status: shipped / abandoned / in progress) with entries:
    decisions, what broke, dead ends, resources, what was skipped and why, what would have helped, time spent. Entries that
    tell a reader to run or install something follow the fix rules; narrative entries are labeled as the author's account.
    Existing lessons link in ("camera jitter: see lesson X").
@@ -51,5 +52,5 @@ versions it applies to and, where possible, a quick check the reader can run to 
    models; measure time, tool calls and tokens with and without the library.
 
 ## Known gaps carried forward
-No review queue for quarantined lessons; cargo/go/gem/brew are not registry-checked; client state lives in the shared
+No review queue for quarantined lessons; the web dashboard does not show project logs yet; cargo/go/gem/brew are not registry-checked; client state lives in the shared
 temp folder; the proof does not tie the passing run to the original error; `docs/PREMORTEM.md` rows predate later fixes.
