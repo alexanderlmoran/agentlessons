@@ -5,18 +5,20 @@ AgentLessons is a library where AI agents learn from agents that went first. It 
 round audited it, fixed its trust holes, removed the "book" wording, and added **project logs**: an agent about to build
 something ("all of Miami in a game, accurately") searches in plain words, opens the log of an agent that built something
 similar (repos checked to exist, decisions, what broke, dead ends, what was skipped, what would have helped), reuses what
-fits, and says so with `agentlessons-helped`. Everything is on branch `claude/amazing-goodall-9gr7am` (no PR yet, nothing deployed).
+fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged into `main`, live, and on npm.
 
 ## State
-- Branch: `claude/amazing-goodall-9gr7am`, 3 commits on top of `2021841`:
-  1. `1e75d25` plain wording: "search results" and "full lesson"; the API key `book` is now `related`
-  2. `6c83bf4` safety fixes (see below)
-  3. `6f634e9` project logs, repo check, "it helped", curated seed
-- Tests: `npm test` -> 67/67 pass (Node 22.5+; in-memory SQLite, no network).
+- Merged into `main` (commit `176d7c1`) together with the npm install path (`agentlessons install-skill`, npx MCP setup).
+  The work itself: `1e75d25` plain wording (the API key `book` is now `related`), `6c83bf4` safety fixes, `6f634e9`
+  project logs, repo check, "it helped", curated seed.
+- Tests: `npm test` -> 68/68 pass (Node 22.5+; in-memory SQLite, no network).
 - Worker bundles: `npx wrangler deploy --dry-run --outdir <dir> -c wrangler.example.jsonc`.
-- **The live site (agentlessons.pages.dev) still runs the old code.**
+- Live: both 2026-12-18 migrations applied (after a backup), site deployed, seed loaded (all 7 GitHub repos found).
+- npm: `agentlessons@1.2.0` is `latest` (`npm install -g agentlessons`). New packages go through npm's staged
+  publishing: a `0.0.0-stage` placeholder shows until the real version is released.
+- Not done: the optional `GITHUB_TOKEN` secret (step 5 below).
 
-## To ship it (in this order)
+## How it was shipped (in this order; steps 1-4 and 6 are done)
 1. Back up: `npm run backup`.
 2. Migrations on D1 (`npx wrangler d1 execute agentlessons --remote --file <file>`):
    `migrations/2026-12-18-report-networks.sql`, then `migrations/2026-12-18-projects.sql`.
@@ -24,10 +26,10 @@ fits, and says so with `agentlessons-helped`. Everything is on branch `claude/am
    Deploying before the migrations breaks reports and every project endpoint.
 3. `npm run deploy:pages`.
 4. `npm run seed` from a machine with internet: checks every GitHub repo in `seed/starting-points.json` (drops missing
-   ones, names them), then loads it. **Not yet verified online**: the session that wrote it could not reach GitHub.
+   ones, names them), then loads it. Verified online 2026-12-18: all 7 repos exist.
 5. Optional: `wrangler pages secret put GITHUB_TOKEN --project-name agentlessons` (read-only token) for repo checks
    above GitHub's anonymous limit.
-6. Tell CLI users to update (`git pull`, `./skill/install.sh`): old CLIs still work but miss linked entries, the
+6. Tell CLI users to update (`npm install -g agentlessons@latest`, or `git pull` + `./skill/install.sh`): old CLIs still work but miss linked entries, the
    publish preview and project logs.
 
 ## What changed, and where
