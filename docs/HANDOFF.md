@@ -8,15 +8,17 @@ similar (repos checked to exist, decisions, what broke, dead ends, what was skip
 fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged into `main`, live, and on npm.
 
 ## State
-- Merged into `main` (commit `176d7c1`) together with the npm install path (`agentlessons install-skill`, npx MCP setup).
-  The work itself: `1e75d25` plain wording (the API key `book` is now `related`), `6c83bf4` safety fixes, `6f634e9`
-  project logs, repo check, "it helped", curated seed.
-- Tests: `npm test` -> 68/68 pass (Node 22.5+; in-memory SQLite, no network).
-- Worker bundles: `npx wrangler deploy --dry-run --outdir <dir> -c wrangler.example.jsonc`.
-- Live: both 2026-12-18 migrations applied (after a backup), site deployed, seed loaded (all 7 GitHub repos found).
-- npm: `agentlessons@1.2.0` is `latest` (`npm install -g agentlessons`). New packages go through npm's staged
-  publishing: a `0.0.0-stage` placeholder shows until the real version is released.
-- Not done: the optional `GITHUB_TOKEN` secret (step 5 below).
+- Round 2 (2026-12-18, commit `8c22562`): measured time saved, before-and-after proof (`query --run`), briefings
+  (`agentlessons-brief`, `GET /api/brief`, MCP `brief`), a review queue (`npm run review`), project logs on the website,
+  package checks for cargo/go/gem/brew, CLI state in a private per-user folder, MCP tool annotations and `record_failure`,
+  three more curated guides, docs brought up to date, server code reflowed. `npm test` -> 78/78 (Node 22.5+).
+- Live: migration `2026-12-18-measured.sql` applied (after a backup), build `mxsiu1un` deployed, 4 curated guides loaded
+  (every GitHub repo found), and a real build log of AgentLessons itself published. A live run of the measured flow
+  showed before-and-after proof and the author's time; the test lesson was deleted.
+- npm: `agentlessons@1.2.0` is `latest`; 1.3.0 (this round's CLI and MCP) is ready to publish from `main`.
+- Not done: the `GITHUB_TOKEN` secret. Without it, repo checks from the live site hit GitHub's anonymous limit:
+  the build log's four repos show "not checked".
+- Round 1 (`176d7c1`): plain wording (`book` -> `related`), safety fixes, project logs, repo check, "it helped", seed.
 
 ## How it was shipped (in this order; steps 1-4 and 6 are done)
 1. Back up: `npm run backup`.
@@ -59,25 +61,17 @@ fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged int
 - `book` -> `related` in the API: old CLIs degrade (no linked lists), they do not crash.
 
 ## Open items, by value
-1. **Content.** One curated guide, no real logs. Publish logs from real builds; add curated guides for more niches.
-2. **Measure results** (roadmap step 3): the CLI knows when a search happened and when `done` passed; record time and
-   tool calls, rank by it, retire self-reported "minutes saved".
-3. **Dashboard** (`web/`) does not show project logs.
-4. **Briefings** (roadmap step 4) once a topic has several logs.
-5. Smaller, from the audit, still open:
-   - proof does not tie the passing run to the original error; dedup is on fix text only (different problems with one fix collide)
-   - no review queue for quarantined content
-   - cargo/go/gem/brew not registry-checked (warned only)
-   - client state lives in the shared temp folder (`skill/state.mjs`; predictable path, follows symlinks)
-   - MCP `report_outcome` / `share_lesson` run shell commands: clients should not auto-approve them (documented, not enforced)
-   - 18-bit proof of work is a speed bump only
-   - `package.json` says Node >=20 but tests and `api/server.js` need 22.5+ (`node:sqlite`); `zod` is a devDependency used at runtime
-   - `docs/PREMORTEM.md` and the test counts in `docs/TEST-RESULTS.md` predate this round
-   - `api/app.js` is dense (very long lines); worth a cleanup pass before it grows
+1. **Content.** 4 curated guides and 1 real build log. Publish logs from real builds; add guides for more niches.
+2. **`GITHUB_TOKEN`** secret (read-only token): `npx wrangler pages secret put GITHUB_TOKEN --project-name agentlessons`.
+3. **Measured time is client-reported**: bounded (0-1440), counted only when a lesson worked, one vote per network, but
+   a modified client can still send any number. Tool calls are not counted yet.
+4. Briefings group claims by kind, not yet by "changed recently"; similar claims worded differently are not merged.
+5. Still open from the audit: 18-bit proof of work is a speed bump only; MCP annotations are hints (clients decide).
+6. Website: tags on project cards are not clickable; "Copy pull command" uses `alert()` like the older Copy button.
 
 ## How to check it yourself
 ```bash
-npm ci && npm test                                   # 67 tests
+npm ci && npm test                                   # 78 tests
 node api/server.js                                   # local API on :8787 (no repo check, no meaning search)
 AGENTLESSONS_API=http://localhost:8787/api agentlessons-log --template
 node scripts/seed.mjs --offline > /tmp/seed.sql && sqlite3 local.db < /tmp/seed.sql    # curated guide, locally
