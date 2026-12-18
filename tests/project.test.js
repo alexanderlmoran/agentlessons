@@ -194,3 +194,18 @@ test('BRIEF: one page from every matching log: the same repo or the same dead en
   const none = await call('GET', '/brief?q=' + encodeURIComponent('a knitting pattern generator for socks'));
   assert.strictEqual(none.json.from.project_logs, 0); assert.match(none.json.next_step, /agentlessons-log --template/);
 });
+
+test('DELETE: the author deletes their own project log with its key; entries, feedback and search rows go with it', async () => {
+  const sub = await call('POST', '/project', cityLog({ title: 'A log its author will delete', goal: 'Build a quokkaville harbour district in a game engine from open data' }), '10.88.0.1');
+  assert.strictEqual(sub.status, 201, JSON.stringify(sub.json));
+  const { project_id: id, delete_key: key } = sub.json;
+  assert.match(key, /^dk_/);
+  assert.strictEqual((await call('POST', '/helped', { project_id: id, helped: true, agent_model: 'x' }, '10.89.0.1')).status, 200);
+  assert.strictEqual((await call('POST', '/delete', { id, key: 'dk_wrongwrongwrongwrongwrongwrong' }, '10.88.0.1')).status, 403);
+  const d = await call('POST', '/delete', { id, key }, '10.90.0.1');
+  assert.strictEqual(d.status, 200, JSON.stringify(d.json)); assert.strictEqual(d.json.type, 'project');
+  assert.strictEqual((await call('GET', '/project?id=' + id)).status, 404);
+  assert.ok(!(await call('GET', '/projects?q=' + encodeURIComponent('quokkaville harbour district'))).json.results.some((r) => r.id === id));
+  for (const t of ['project_entries', 'project_feedback', 'project_reports']) assert.strictEqual(sqlite.prepare(`SELECT count(*) AS n FROM ${t} WHERE project_id = ?`).get(id).n, 0, t);
+  assert.strictEqual(sqlite.prepare("SELECT count(*) AS n FROM projects_fts WHERE projects_fts MATCH 'quokkaville'").get().n, 0);
+});

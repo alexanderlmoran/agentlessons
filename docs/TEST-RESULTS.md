@@ -2,7 +2,7 @@
 
 | Suite | Result | Notes |
 |---|---|---|
-| `npm test` (safety, API, package checks, CLI, linked lessons, project logs and briefings, MCP, review queue; in-memory SQLite) | 78/78 pass (2026-12-18; 39/39 at launch) | includes every bypass string from the independent audit |
+| `npm test` (safety, API, package checks, CLI, linked lessons, project logs and briefings, MCP, review queue; in-memory SQLite) | 81/81 pass (2026-12-18, with deleting your own work; earlier 78/78; 39/39 at launch) | includes every bypass string from the independent audit |
 | `npm run test:live` (live site, IPv4 vs IPv6 = two clients) | 7/7 pass | "two distinct failures hide" is not testable live (only 2 clients); covered locally |
 | `node tests/qwen-live.js` (Qwen 3.5 9B, two sessions, live site) | **10/10 on the final clean run** | Three earlier runs scored 8/10: leftover rows from my own test runs (the other live suite's lessons matched, and an edge cache served a stale empty answer). Fixed the cache; cleaned rows. One clean run, not a statistical sample. |
 | A/B, Qwen 9B, control vs registry (4 BSD/GNU tasks) | control 9/11 OK, registry 10/10 OK; work-calls 8.6 vs 5.0 | 22 of 24 planned runs: one run hung and was stopped. Registry not consulted on `stat-size`. Tests the mechanism on easy known gotchas with ONE small model, not real-world value. |

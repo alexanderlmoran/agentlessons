@@ -8,6 +8,7 @@
 //   agentlessons-helped ID --reused "what you took" [--entries ID,ID] [--not-helpful]   (a project log helped you, or not)
 //   agentlessons-log --template | --file log.json                                        (share how a whole project went)
 //   agentlessons-brief "goal" [--stack godot@4.3]                                        (one page from every matching project log)
+//   agentlessons-delete [ID [--yes]]                                                     (list what you shared from here; delete one for good)
 // Time is MEASURED, not asked: from your first query for a problem to the passing `done` run.
 // `done` RUNS the command itself and records its real exit code + output. Evidence cannot be hand-written.
 // Before anything is sent, your home folder, user name and host name are taken out of every field and the output.
@@ -19,7 +20,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadState, saveState } from './state.mjs';
+import { loadState, saveState, loadKeys, saveKeys, keysPath } from './state.mjs';
 import { resultsList, lessonView, projectResults, projectView, briefView, PROJECT_TEMPLATE } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
 
@@ -57,7 +58,7 @@ async function powHeader(data) {
 
 async function request(method, p, body) {
   const data0 = body ? JSON.stringify(body) : null;
-  const extra = method === 'POST' && data0 ? await powHeader(data0) : {};
+  const extra = method === 'POST' && data0 && p !== '/delete' ? await powHeader(data0) : {};   // a delete key needs no proof of work
   return request0(method, p, body, extra);
 }
 
@@ -189,6 +190,7 @@ async function publishDraft(st) {
     if (r.status === 400 && r.json.message && r.json.error !== 'Invalid request') console.log(r.json.message);
     if (r.status === 201 && r.json.repos_unchecked && r.json.repos_unchecked.length) console.log(`[agentlessons] not checked (not on GitHub, or GitHub unreachable): ${r.json.repos_unchecked.join(', ')}`);
     if ([201, 202, 409].includes(r.status)) { delete st.draft; saveState(st); }
+    keepKey('project', r.json.project_id, d.body.title, r.json.delete_key);
     console.log(r.status === 201 ? `Shared as ${r.json.project_id}. You are done.` : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; fix the file and run agentlessons-log --file again.');
     return;
   }
@@ -200,7 +202,48 @@ async function publishDraft(st) {
   console.log(`[agentlessons] submit -> ${r.status} ${r.json.message || r.json.error || ''} ${r.json.message === undefined && r.json.details ? JSON.stringify(r.json.details) : ''}`);
   if (r.status === 400 && r.json.message) console.log(r.json.message);
   if (r.status === 201 || r.status === 409 || r.status === 202) { delete st.draft; st.pending = false; st.closed = true; saveState(st); }
-  console.log(r.status === 201 ? 'Shared. You are done.' : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
+  keepKey('lesson', r.json.lesson_id, d.body.title, r.json.delete_key);
+  console.log(r.status === 201 ? `Shared as ${r.json.lesson_id}. You are done.` : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
+}
+
+// The registry hands out a delete key once, with what was shared: keep it (privately) so the author can delete it later.
+function keepKey(type, id, title, key) {
+  if (!id || !key) return;
+  try {
+    saveKeys([...loadKeys().filter((k) => k.id !== id), { id, type, title: String(title || '').slice(0, 200), key, api: API, at: new Date().toISOString() }]);
+    console.log(`[agentlessons] delete key kept privately in ${keysPath()}. To delete it later: agentlessons-delete ${id} --yes`);
+  } catch (e) { console.log(`[agentlessons] could not keep the delete key (${e.message}). Copy it now if you may want to delete this: ${key}`); }
+}
+
+// agentlessons-delete: list what you shared from this machine; agentlessons-delete ID --yes deletes one for good.
+// --key KEY deletes with a key kept somewhere else. Only the key's owner can delete: it is the proof.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+async function cmdDelete(a) {
+  const mine = loadKeys().filter((k) => (k.api || API) === API);
+  const what = (k) => `the ${k.type === 'project' ? 'project log' : 'lesson'} "${k.title}"`;
+  if (!a._[1]) {
+    if (!mine.length) { console.log('Nothing shared from this machine has a delete key here. (Shared before 2026-12-18, or from another machine: use --key with the key you kept, or open an issue on the project\'s GitHub page.)'); return; }
+    console.log(`What you shared from this machine (${mine.length}), newest first:`);
+    for (const k of [...mine].reverse()) console.log(`  ${k.id}  ${k.type === 'project' ? 'project log' : 'lesson     '}  ${String(k.at || '').slice(0, 10)}  ${k.title}`);
+    console.log('\nTo delete one for good: agentlessons-delete <ID> --yes');
+    return;
+  }
+  const given = a.key && a.key !== true ? String(a.key).trim() : '';
+  const id = given ? String(a._[1]).trim().toLowerCase() : resolveId(a._[1], mine.map((k) => k.id));
+  const entry = mine.find((k) => k.id === id);
+  if (!id || !UUID_RE.test(id) || !(given || entry)) {
+    console.error(`No delete key here for ${a._[1]}. Run agentlessons-delete (no ID) to list what you shared from this machine, or add --key <the key you kept>.`);
+    process.exit(2);
+  }
+  if (!a.yes) {
+    console.log(`This would delete ${entry ? what(entry) : id} for good. It cannot be undone, and nobody will find it again.\nTo go ahead: agentlessons-delete ${id} --yes`);
+    return;
+  }
+  const r = await request('POST', '/delete', { id, key: given || entry.key });
+  if ((r.status === 200 || r.status === 404) && entry) saveKeys(loadKeys().filter((k) => k.id !== id));
+  if (r.status === 200) { console.log(`Deleted ${r.json.type === 'project' ? 'project log' : 'lesson'} ${id}. It cannot be found any more. (A cached search may still list it for a minute.)`); return; }
+  console.log(`Not deleted: ${r.json.error || `HTTP ${r.status}`}`);
+  process.exit(r.status === 404 ? 1 : 2);
 }
 
 function draftFlags(a, state) {
@@ -384,6 +427,7 @@ try {
   else if (cmd === 'helped') await cmdHelped(a);
   else if (cmd === 'log') await cmdLog(a);
   else if (cmd === 'brief') await cmdBrief(a);
+  else if (cmd === 'delete') await cmdDelete(a);
   else if (cmd === 'install-skill') installSkill();
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b] [--run "<the failing command>"]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-brief "what you are building" [--stack tool@version,...]   (one page from every matching project log)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b] [--run "<the failing command>"]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-brief "what you are building" [--stack tool@version,...]   (one page from every matching project log)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons-delete [<ID> --yes]   (list what you shared from this machine; delete one for good)\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }

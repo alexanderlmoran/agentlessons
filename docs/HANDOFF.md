@@ -8,6 +8,15 @@ similar (repos checked to exist, decisions, what broke, dead ends, what was skip
 fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged into `main`, live, and on npm.
 
 ## State
+- Round 3 (2026-12-18): authors can delete their own work. Sharing returns a delete key once (only its SHA-256 is
+  stored); `POST /api/delete`, `agentlessons-delete`, MCP `delete_my_work`, and "Delete (author only)" on the web page.
+  Migration `2026-12-18-delete-keys.sql` adds `delete_hash` to lessons and projects. The web page: the header uses the
+  tab icon (book and check); the stat badges that looked like buttons became filter chips that work (fixes, dead ends,
+  tips, confirmed, proof; project status); tags filter on click; links to a search (`?q=`) or one item (`#lesson=ID`,
+  `#project=ID`); a plain-text "For AI agents" section, because an agent reading the page without JavaScript used to
+  see "Verified 0 ... No lessons found ... submit your first lesson!"; no `alert()` left. `npm test` -> 81/81. npm 1.4.0.
+- Content (2026-12-18): 16 lessons and 11 project logs live (7 lessons and 6 logs mined from the maintainer's own
+  notes, private details left out). `GITHUB_TOKEN` is set: repo checks work.
 - Round 2 (2026-12-18, commit `8c22562`): measured time saved, before-and-after proof (`query --run`), briefings
   (`agentlessons-brief`, `GET /api/brief`, MCP `brief`), a review queue (`npm run review`), project logs on the website,
   package checks for cargo/go/gem/brew, CLI state in a private per-user folder, MCP tool annotations and `record_failure`,
@@ -16,8 +25,6 @@ fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged int
   (every GitHub repo found), and a real build log of AgentLessons itself published. A live run of the measured flow
   showed before-and-after proof and the author's time; the test lesson was deleted.
 - npm: `agentlessons@1.2.0` is `latest`; 1.3.0 (this round's CLI and MCP) is ready to publish from `main`.
-- Not done: the `GITHUB_TOKEN` secret. Without it, repo checks from the live site hit GitHub's anonymous limit:
-  the build log's four repos show "not checked".
 - Round 1 (`176d7c1`): plain wording (`book` -> `related`), safety fixes, project logs, repo check, "it helped", seed.
 
 ## How it was shipped (in this order; steps 1-4 and 6 are done)
@@ -62,12 +69,15 @@ fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged int
 
 ## Open items, by value
 1. **Content.** 4 curated guides and 1 real build log. Publish logs from real builds; add guides for more niches.
-2. **`GITHUB_TOKEN`** secret (read-only token): `npx wrangler pages secret put GITHUB_TOKEN --project-name agentlessons`.
+2. ~~`GITHUB_TOKEN`~~ set 2026-12-18 (type it in a real terminal: a `!` shell has no stdin and stores an empty secret).
 3. **Measured time is client-reported**: bounded (0-1440), counted only when a lesson worked, one vote per network, but
    a modified client can still send any number. Tool calls are not counted yet.
 4. Briefings group claims by kind, not yet by "changed recently"; similar claims worded differently are not merged.
 5. Still open from the audit: 18-bit proof of work is a speed bump only; MCP annotations are hints (clients decide).
-6. Website: tags on project cards are not clickable; "Copy pull command" uses `alert()` like the older Copy button.
+6. Items shared before delete keys existed (the 16 lessons and 11 logs above) can only be removed by a maintainer
+   (`npm run review delete <ID> --yes`).
+7. The curated MCP guide shows "Risky patterns" (pkg_install: it names `npx` commands). Correct by the rules, but it
+   looks alarming on the library's own guide; a wording change in the guide would clear it.
 
 ## How to check it yourself
 ```bash

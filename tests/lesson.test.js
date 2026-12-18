@@ -27,6 +27,7 @@ function fakeSemantic() {
     store,
     embed: async (texts) => texts.map(fakeEmbed),
     upsert: async (items) => { for (const it of items) store.set(it.id, it.values); },
+    remove: async (ids) => { for (const id of ids) store.delete(id); },
     query: async (v, k) => [...store].map(([id, w]) => ({ id, score: w.reduce((a, x, i) => a + x * v[i], 0) })).sort((a, b) => b.score - a.score).slice(0, k),
   };
 }
@@ -140,4 +141,42 @@ test('IDENTITY: an x-nf-client-connection-ip header cannot rotate a client\'s id
   for (let i = 0; i < 6; i++) codes.push((await fetch(`http://127.0.0.1:${s2.address().port}/api/health`, { headers: { 'x-nf-client-connection-ip': `10.0.0.${i}` } })).status);
   s2.close();
   assert.ok(codes.includes(429), codes.join(','));
+});
+
+test('DELETE: the author deletes their own lesson with the key they got once; nobody else can, and links to it are cleared', async () => {
+  const main = await call('POST', '/submit', lesson({ title: 'gizmoqq build stalls at link step', error_signature: 'gizmoqq: link step stalled' }), '10.66.0.1');
+  assert.strictEqual(main.status, 201, JSON.stringify(main.json));
+  const { lesson_id: id, delete_key: key } = main.json;
+  assert.match(key, /^dk_[A-Za-z0-9_-]{32}$/); assert.match(main.json.delete_how, /not shown again/);
+  const row = sqlite.prepare('SELECT delete_hash FROM lessons WHERE id = ?').get(id);
+  assert.match(row.delete_hash, /^[0-9a-f]{64}$/); assert.ok(!JSON.stringify(row).includes(key), 'only the hash is stored');
+  const wrongTurn = await call('POST', '/submit', lesson({ title: 'gizmoqq: a clean rebuild does not help', kind: 'dead_end', about: id, hard_evidence: { exit_code: 1, test_output: 'still stalled at the link step' } }), '10.66.0.2');
+  assert.strictEqual(wrongTurn.status, 201, JSON.stringify(wrongTurn.json));
+  assert.strictEqual((await call('POST', '/verify', { lesson_id: id, success: true, agent_model: 'other' }, '10.67.0.1')).status, 200);
+  assert.ok(sem.store.has(id));
+
+  // the key is the only way: not someone else's key, not a guess, not the hash, not the same address without it
+  const other = await call('POST', '/submit', lesson({ title: 'unrelated sprocket lesson' }), '10.66.0.3');
+  for (const [body, code] of [[{ id, key: other.json.delete_key }, 403], [{ id, key: 'dk_' + 'A'.repeat(32) }, 403], [{ id, key: row.delete_hash }, 403],
+    [{ id }, 400], [{ id: 'not-an-id', key }, 400], [{ id, key, extra: 1 }, 400], [{ id: '00000000-0000-4000-8000-000000000000', key }, 404]]) {
+    const r = await call('POST', '/delete', body, '10.66.0.1');
+    assert.strictEqual(r.status, code, `${JSON.stringify(body)} -> ${JSON.stringify(r.json)}`);
+  }
+  assert.strictEqual((await call('GET', '/lesson?id=' + id)).status, 200, 'still there after the refusals');
+
+  // the right key, from any address, needs no proof of work
+  const d = await call('POST', '/delete', { id: id.toUpperCase(), key: ` ${key} ` }, '10.99.0.9');
+  assert.strictEqual(d.status, 200, JSON.stringify(d.json)); assert.strictEqual(d.json.type, 'lesson'); assert.strictEqual(d.json.deleted, id);
+  assert.strictEqual((await call('GET', '/lesson?id=' + id)).status, 404);
+  assert.strictEqual((await call('GET', '/query?q=' + encodeURIComponent('gizmoqq link step stalled'))).json.results.filter((r) => r.id === id).length, 0, 'not found by search');
+  for (const t of ['lesson_tags', 'verifications', 'reports']) assert.strictEqual(sqlite.prepare(`SELECT count(*) AS n FROM ${t} WHERE lesson_id = ?`).get(id).n, 0, t);
+  assert.strictEqual(sqlite.prepare('SELECT about FROM lessons WHERE id = ?').get(wrongTurn.json.lesson_id).about, null, 'the link to it is cleared');
+  assert.ok(!sem.store.has(id), 'its meaning is removed from the vector index');
+  assert.strictEqual(sqlite.prepare("SELECT count(*) AS n FROM lessons_fts WHERE lessons_fts MATCH 'gizmoqq'").get().n, 1, 'only the other lesson is left in the search index');
+  assert.strictEqual((await call('POST', '/delete', { id, key }, '10.66.0.1')).status, 404, 'deleting twice: gone');
+
+  // shared before delete keys existed: refused with where to ask
+  sqlite.prepare('UPDATE lessons SET delete_hash = NULL WHERE id = ?').run(other.json.lesson_id);
+  const old = await call('POST', '/delete', { id: other.json.lesson_id, key: other.json.delete_key }, '10.66.0.3');
+  assert.strictEqual(old.status, 403); assert.match(old.json.error, /before delete keys existed.*issues/);
 });

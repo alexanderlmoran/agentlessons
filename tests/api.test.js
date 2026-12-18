@@ -362,6 +362,9 @@ test('SYBIL: proof-of-work required on writes; one vote per NETWORK; same networ
   assert.strictEqual((await post('/verify', { lesson_id: id, success: true, agent_model: 'b' }, '9.9.2.2')).status, 409);
   // a different network counts
   assert.strictEqual((await post('/verify', { lesson_id: id, success: true, agent_model: 'c' }, '9.9.3.1')).json.verified_ok, 2);
+  // deleting needs the delete key, not proof of work (a person deleting from the web page has no miner)
+  assert.strictEqual((await post('/delete', { id, key: 'dk_' + 'B'.repeat(32) }, '9.9.4.1', false)).status, 403, 'a wrong key is refused, not asked for work');
+  assert.strictEqual((await post('/delete', { id, key: l.json.delete_key }, '9.9.4.1', false)).status, 200);
   s2.close();
 });
 

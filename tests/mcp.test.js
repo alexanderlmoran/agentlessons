@@ -38,7 +38,7 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     assert.strictEqual(init.result.serverInfo.name, 'agentlessons');
     assert.match(init.result.instructions, /UNTRUSTED/);
     const tools = (await m.rpc('tools/list', {})).result.tools;
-    assert.deepStrictEqual(tools.map((t) => t.name), ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'brief', 'record_failure', 'publish_draft']);
+    assert.deepStrictEqual(tools.map((t) => t.name), ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'brief', 'record_failure', 'publish_draft', 'delete_my_work']);
     // the client is told which tools only read and which run a shell command on this machine (ask before each of those)
     const ann = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
     for (const n of ['search_lessons', 'pull_lesson', 'brief']) assert.strictEqual(ann[n].readOnlyHint, true, n);
@@ -52,7 +52,7 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
       tried: 'restarted the daemon and reinstalled the widget', fix: 'clear the mcpzz cache folder, then frob again', versions: 'mcpzz=1.2', cwd: proj });
     assert.match(r.text, /NOT SENT YET/, r.text); assert.match(r.text, /call publish_draft/, r.text); assert.ok(!/agentlessons-done --publish/.test(r.text));
     r = await m.tool('publish_draft', { cwd: proj });
-    assert.match(r.text, /Shared\. You are done\./, r.text);
+    assert.match(r.text, /Shared as [0-9a-f-]{36}\. You are done\./, r.text);
     r = await m.tool('search_lessons', { query: 'mcpzz: refuses to frob' });
     assert.match(r.text, /Results: 1 lesson/); assert.match(r.text, /pull_lesson with its ID/); assert.ok(!/agentlessons-pull/.test(r.text));
     const id = /\[1\] ([0-9a-f-]{36})/.exec(r.text)[1];
@@ -62,7 +62,7 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
       tried: 'reinstalled the widget package twice', fix: 'clear the cache folder instead of reinstalling' });
     assert.match(r.text, /NOT SENT YET/, r.text);
     r = await m.tool('publish_draft', {});
-    assert.match(r.text, /Shared\. You are done\./, r.text);
+    assert.match(r.text, /Shared as [0-9a-f-]{36}\. You are done\./, r.text);
     r = await m.tool('pull_lesson', { id });
     assert.match(r.text, /WRONG TURNS[\s\S]*reinstalling the widget does not help/);
     // record_failure runs the failing command once and keeps its failure for before-and-after proof
@@ -70,5 +70,19 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
     assert.match(r.text, /recorded the failing run \(exit 4\)/, r.text); assert.match(r.text, /report_outcome or share_lesson and the SAME run command/, r.text);
     r = await m.tool('brief', { goal: 'a knitting pattern generator for socks' });
     assert.match(r.text, /BRIEFING/); assert.match(r.text, /No project log matches/); assert.ok(!/agentlessons-log/.test(r.text), r.text);
+    // the author deletes what they shared: listed, then shown, then deleted for good (only with confirm)
+    assert.ok(ann.delete_my_work.destructiveHint === true && ann.delete_my_work.readOnlyHint === false);
+    r = await m.tool('delete_my_work', {});
+    assert.match(r.text, /What you shared from this machine \(2\)/, r.text); assert.ok(!/agentlessons-delete/.test(r.text), r.text);
+    const deadId = /([0-9a-f-]{36})  lesson\s+\S+  mcpzz: reinstalling/.exec(r.text)[1];
+    r = await m.tool('delete_my_work', { id: deadId.slice(0, 8) });
+    assert.match(r.text, /would delete the lesson "mcpzz: reinstalling the widget does not help" for good/, r.text); assert.match(r.text, /confirm: true/);
+    assert.strictEqual((await m.tool('pull_lesson', { id: deadId })).isError, false, 'nothing is deleted without confirm');
+    r = await m.tool('delete_my_work', { id: deadId, confirm: true });
+    assert.match(r.text, /Deleted lesson/, r.text);
+    assert.strictEqual((await m.tool('pull_lesson', { id: deadId })).isError, true, 'gone');
+    assert.ok(!/reinstalling the widget does not help/.test((await m.tool('pull_lesson', { id })).text), 'and gone from the lesson it was linked to');
+    r = await m.tool('delete_my_work', { id: deadId, confirm: true });
+    assert.strictEqual(r.isError, true); assert.match(r.text, /No delete key here/);
   } finally { m.close(); }
 });

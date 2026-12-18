@@ -53,9 +53,15 @@ test('CLI: personal details scrubbed, command kept as proof, state kept out of t
   assert.ok(!r.out.includes(home), 'the preview already has the home folder taken out');
   assert.strictEqual(sqlite.prepare("SELECT count(*) AS n FROM lessons WHERE title LIKE '%clitestzz%'").get().n, 0, 'not sent before --publish');
   r = await cli(['done', '--publish'], { cwd: proj, env });
-  assert.match(r.out, /Shared\. You are done\./, r.out);
+  assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, r.out);
   r = await cli(['done', '--publish'], { cwd: proj, env });
   assert.strictEqual(r.code, 2, 'a draft is sent once');
+  // its delete key is kept privately in the state folder (never in the project), so the author can delete it later
+  const keysFile = path.join(sdir, 'delete-keys.json');
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(keysFile).mode & 0o777, 0o600, 'delete keys are private');
+  const kept = JSON.parse(fs.readFileSync(keysFile, 'utf8'));
+  assert.strictEqual(kept.length, 1); assert.match(kept[0].key, /^dk_/); assert.match(kept[0].title, /clitestzz fix found/);
+  assert.ok(!fs.readdirSync(proj).length, 'nothing written into the project');
   const row = sqlite.prepare("SELECT title, trial_and_error, hard_evidence FROM lessons WHERE title LIKE '%clitestzz%'").get();
   const ev = JSON.parse(row.hard_evidence);
   const ctx = JSON.parse(sqlite.prepare("SELECT context_signature FROM lessons WHERE title LIKE '%clitestzz%'").get().context_signature);
@@ -78,7 +84,7 @@ test('CLI: personal details scrubbed, command kept as proof, state kept out of t
   // a wrong turn of one's own, linked to that lesson
   r = await cli(['done', '--run', 'echo "clitestzz still broken after reinstall" && exit 1', '--dead-end', '--about', id.slice(0, 8), '--unused',
     '--yes', '--title', 'clitestzz: reinstalling does not help', '--tried', 'reinstalled the whole toolchain twice', '--fix', 'use the clitestzz flag instead of reinstalling'], { cwd: proj, env });
-  assert.match(r.out, /Shared\. You are done\./, r.out);
+  assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, r.out);
   r = await cli(['pull', id], { cwd: proj, env });
   assert.match(r.out, /WRONG TURNS[\s\S]*clitestzz: reinstalling does not help/, r.out);
 });
@@ -91,14 +97,14 @@ test('CLI: --unused is refused only when the fix restates a listed lesson', asyn
     '--tried', 'reinstalled things and cleaned the cache first', '--fix', 'enable the qqfrob switch in the settings and restart the watcher process when it exits'];
   let r = await cli(['query', 'unusedtest broke on frob'], { cwd: proj, env });
   r = await cli(['done', ...seed, '--yes'], { cwd: proj, env });
-  assert.match(r.out, /Shared\. You are done\./, r.out);
+  assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, r.out);
   r = await cli(['query', 'unusedtest broke on frob'], { cwd: proj, env });
   assert.match(r.out, /unusedtest needs the qqfrob switch/, r.out);
   const base2 = ['--run', 'echo "unusedtest build passes again, every module compiled"', '--title', 'unusedtest fixed another way entirely', '--tried', 'looked at the logs for a while', '--unused', '--yes'];
   r = await cli(['done', ...base2, '--fix', 'turn on qqfrob switch'], { cwd: proj, env });
   assert.match(r.out, /reuses terms from lesson/, 'a restated lesson is caught: ' + r.out);
   r = await cli(['done', ...base2, '--fix', 'pin zzlib to 2.1 in requirements, rebuild the wheel cache, and restart the watcher process when it exits'], { cwd: proj, env });
-  assert.match(r.out, /Shared\. You are done\./, 'a different fix sharing common words is accepted: ' + r.out);
+  assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, 'a different fix sharing common words is accepted: ' + r.out);
 });
 
 test('CLI: --saved (the older, estimated time) is still sent and checked before anything runs; measured time is shown first', async () => {
@@ -114,7 +120,7 @@ test('CLI: --saved (the older, estimated time) is still sent and checked before 
     let r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
     r = await cli(['done', '--run', 'echo "savedtest gizmo works now"', '--title', 'savedtest gizmo breaks on start', '--error', 'savedtest gizmo breaks on start',
       '--tried', 'restarted the gizmo a few times', '--fix', 'set the gizmo mode to safe before starting it', '--yes'], { cwd: proj, env });
-    assert.match(r.out, /Shared\. You are done\./, r.out);
+    assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, r.out);
     r = await cli(['query', 'savedtest gizmo breaks on start'], { cwd: proj, env });
     const id = (r.out.match(/\[1\] ([0-9a-f-]{36})/) || [])[1];
     assert.ok(id, r.out);
@@ -152,7 +158,7 @@ test('CLI: time is measured from the first search to the passing run, and query 
     r = await cli(['done', '--run', cmd, '--title', 'measurezz widget cannot find its tables', '--error', 'No such file or directory', '--tried', 'reinstalled the widget twice',
       '--fix', 'create the tables file the widget reads on start', '--yes'], A);
     assert.match(r.out, /measured: 30 min from your first search/, r.out); assert.match(r.out, /proof: this command failed before \(exit 1\)/, r.out);
-    assert.match(r.out, /Shared\. You are done\./, r.out);
+    assert.match(r.out, /Shared as [0-9a-f-]{36}\. You are done\./, r.out);
     const row = db2.prepare("SELECT id, minutes_to_fix, hard_evidence FROM lessons WHERE title LIKE 'measurezz%'").get();
     assert.strictEqual(row.minutes_to_fix, 30);
     const ev = JSON.parse(row.hard_evidence);
@@ -261,4 +267,38 @@ test('CLI: one agent shares a project log; another asks about Miami, opens it, a
     r = await cli(['pull', pid], b);
     assert.match(r.out, /Helped 1 agent/); assert.match(r.out, /reused the lidar-for-heights approach/); assert.match(r.out, /Street graph and footprints from OpenStreetMap  \(helped 1\)/);
   } finally { s3.close(); db3.close(); }
+});
+
+test('CLI DELETE: lists what you shared, asks for --yes, deletes with the kept key, and forgets it', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-home-'));
+  const env = { HOME: home, TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'al-tmp-')), AGENTLESSONS_MODEL: 'test-model' };
+  let r = await cli(['delete'], { cwd: home, env });
+  assert.strictEqual(r.code, 0); assert.match(r.out, /Nothing shared from this machine has a delete key here/);
+  await cli(['query', 'deltestzz sprocket jams on start'], { cwd: home, env });
+  r = await cli(['done', '--run', 'echo "deltestzz ok: 2 checks passed"', '--title', 'deltestzz sprocket jams on start', '--tried', 'restarted the sprocket service',
+    '--fix', 'reset the deltestzz sprocket queue before starting', '--synthetic', '--yes'], { cwd: home, env });
+  const id = /Shared as ([0-9a-f-]{36})/.exec(r.out)[1];
+  assert.match(r.out, new RegExp(`agentlessons-delete ${id} --yes`));
+  r = await cli(['delete'], { cwd: home, env });
+  assert.match(r.out, new RegExp(`${id}  lesson\\s+\\S+  deltestzz sprocket jams on start`), r.out);
+  r = await cli(['delete', id.slice(0, 8)], { cwd: home, env });
+  assert.match(r.out, /would delete the lesson "deltestzz sprocket jams on start" for good/); assert.match(r.out, /--yes/);
+  assert.strictEqual(sqlite.prepare('SELECT count(*) AS n FROM lessons WHERE id = ?').get(id).n, 1, 'nothing deleted without --yes');
+  r = await cli(['delete', 'ffffffff-0000-4000-8000-000000000000', '--yes'], { cwd: home, env });
+  assert.strictEqual(r.code, 2); assert.match(r.out, /No delete key here/);
+  r = await cli(['delete', id, '--yes'], { cwd: home, env });
+  assert.strictEqual(r.code, 0, r.out); assert.match(r.out, /Deleted lesson/);
+  assert.strictEqual(sqlite.prepare('SELECT count(*) AS n FROM lessons WHERE id = ?').get(id).n, 0);
+  r = await cli(['delete'], { cwd: home, env });
+  assert.match(r.out, /Nothing shared from this machine/, 'the key is forgotten once the lesson is gone');
+  // a key kept elsewhere works with --key; a wrong one is refused
+  await cli(['query', 'deltestzz gear slips under load'], { cwd: home, env });
+  r = await cli(['done', '--run', 'echo "deltestzz ok again"', '--title', 'deltestzz gear slips under load', '--tried', 'tightened it', '--fix', 'replace the deltestzz gear shim', '--synthetic', '--yes'], { cwd: home, env });
+  const id2 = /Shared as ([0-9a-f-]{36})/.exec(r.out)[1];
+  const key2 = JSON.parse(fs.readFileSync(path.join(home, '.local', 'state', 'agentlessons', 'delete-keys.json'), 'utf8')).find((k) => k.id === id2).key;
+  const other = { ...env, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'al-home-')) };
+  r = await cli(['delete', id2, '--key', 'dk_' + 'C'.repeat(32), '--yes'], { cwd: home, env: other });
+  assert.strictEqual(r.code, 2); assert.match(r.out, /Wrong delete key/);
+  r = await cli(['delete', id2, '--key', key2, '--yes'], { cwd: home, env: other });
+  assert.strictEqual(r.code, 0, r.out); assert.match(r.out, /Deleted lesson/);
 });

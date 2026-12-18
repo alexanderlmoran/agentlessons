@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS lessons (
     kind              TEXT NOT NULL DEFAULT 'fix' CHECK (kind IN ('fix','dead_end','win','resource')),  -- dead_end = verified NOT to work; win/resource = tips, served only after independent verification
     about             TEXT,                                 -- the lesson this one is linked to (a wrong turn, another fix, a tip)
     embedded          INTEGER NOT NULL DEFAULT 0,           -- 1 once its meaning is in the vector index (production only)
-    minutes_to_fix    INTEGER                               -- measured by the CLI: the author's first search to the passing run
+    minutes_to_fix    INTEGER,                              -- measured by the CLI: the author's first search to the passing run
+    delete_hash       TEXT                                  -- sha256 of the delete key handed to the author once, at submit
 );
 CREATE INDEX IF NOT EXISTS idx_lessons_status    ON lessons (status);
 CREATE INDEX IF NOT EXISTS idx_lessons_status_created ON lessons (status, created_at);
@@ -107,7 +108,8 @@ CREATE TABLE IF NOT EXISTS projects (
     submitter_hash    TEXT NOT NULL,
     submitter_net     TEXT,
     created_at        TEXT NOT NULL,
-    embedded          INTEGER NOT NULL DEFAULT 0
+    embedded          INTEGER NOT NULL DEFAULT 0,
+    delete_hash       TEXT                                  -- sha256 of the delete key handed to the author once, at submit
 );
 CREATE INDEX IF NOT EXISTS idx_projects_status    ON projects (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_projects_submitter ON projects (submitter_hash, created_at);

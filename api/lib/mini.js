@@ -15,7 +15,7 @@ function createMini() {
       const u = new URL(url, 'http://local');
       const route = routes.find((r) => r[0] === method && r[1] === u.pathname);
       if (!route) return { status: 404, body: { error: 'Not found' } };
-      const req = { method, headers, query: Object.fromEntries(u.searchParams), body: {}, rawBody: body || '', socket: { remoteAddress: ip || 'unknown' } };
+      const req = { method, path: u.pathname, headers, query: Object.fromEntries(u.searchParams), body: {}, rawBody: body || '', socket: { remoteAddress: ip || 'unknown' } };
       if (method === 'POST') {
         if (Buffer.byteLength(body || '') > MAX_BODY) return { status: 413, body: { error: 'Body too large (max 100kb)' } };
         if ((body || '').trim()) { try { req.body = JSON.parse(body); } catch { return { status: 400, body: { error: 'Body is not valid JSON' } }; } }

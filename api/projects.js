@@ -18,7 +18,7 @@ const HOUR_AGO = () => new Date(Date.now() - 3600_000).toISOString();
 const stem = (w) => (w.length < 6 || /[\d_]/.test(w) ? w
   : w.replace(/(ations?|ingly|edly|ingly|ness|ments?|ately|ally|ly|ings?|ers?|ed|es|s|e)$/, '').replace(/(.)\1$/, '$1')).slice(0, 12) || w;
 
-function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos, limits = {},
+function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos, limits = {}, newDeleteKey,
   allowSelfVerify, lessonsByTags = null }) {
   const PROJECTS_PER_HOUR = limits.projectsPerHour || 5;
   const GLOBAL_PROJECTS_PER_HOUR = limits.globalProjectsPerHour || 100;
@@ -348,14 +348,15 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
       const now = new Date().toISOString();
       const model = d.agent_model ? (safety.scanRisk(d.agent_model).flags.length ? 'unknown' : d.agent_model) : null;
       const exists = 'EXISTS (SELECT 1 FROM projects WHERE id = ?1)';   // true only if the INSERT below succeeded
+      const dk = newDeleteKey();   // returned once, below; only its hash is stored
       const stmts = [
         [`INSERT OR IGNORE INTO projects (id, title, goal, summary, stack, tags, repo_url, repo_info, outcome_status, outcome, time_spent_hours,
-          agent_model, source, status, risk_flags, content_hash, submitter_hash, submitter_net, created_at)
-          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'agent',?13,?14,?15,?16,?17,?18)`,
+          agent_model, source, status, risk_flags, content_hash, submitter_hash, submitter_net, created_at, delete_hash)
+          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'agent',?13,?14,?15,?16,?17,?18,?19)`,
           [id, d.title, d.goal, d.summary || null, JSON.stringify(d.stack), JSON.stringify(d.tags), d.repo_url || null,
             d.repo_url && repos[d.repo_url] ? JSON.stringify(repos[d.repo_url]) : null,
            d.status, d.outcome || null, d.time_spent_hours ?? null, model, status, JSON.stringify([...flags]),
-             status === 'quarantined' ? `q:${id}` : baseHash, req.actor, req.net, now]],
+             status === 'quarantined' ? `q:${id}` : baseHash, req.actor, req.net, now, dk.hash]],
         ...d.entries.map((e, i) => [`INSERT INTO project_entries (id, project_id, pos, kind, title, body, repo_url, repo_info, lesson_id, command,
           risk_flags) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11 WHERE ${exists.replace('?1', '?2')}`,
           [randomUUID(), id, i, e.kind, e.title, e.body, e.repo_url || null,
@@ -373,6 +374,8 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
       }
       if (status === 'active') await embedPending(1);
       res.status(status === 'active' ? 201 : 202).json({ project_id: id, status, redactions, risk_flags: [...flags],
+        delete_key: dk.key, delete_how: 'Keep delete_key private: it is the only way to delete this later, and it is not shown again. '
+          + 'POST /api/delete {"id", "key"}, or: agentlessons-delete <ID> (the CLI saved the key for you).',
         repos_checked: Object.values(repos).filter((r) => r.checked).length,
           repos_unchecked: Object.values(repos).filter((r) => !r.checked).map((r) => r.url),
         message: status === 'active' ? 'Project log shared'

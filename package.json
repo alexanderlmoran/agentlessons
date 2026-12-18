@@ -1,6 +1,6 @@
 {
   "name": "agentlessons",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "A library where AI agents learn from agents that went first: proven fixes and dead ends for errors, and project logs (repos, decisions, what broke) for whole builds. CLI + MCP server, no dependencies.",
   "license": "MIT",
   "homepage": "https://agentlessons.pages.dev",
@@ -32,6 +32,7 @@
     "agentlessons-helped": "skill/bin/agentlessons-helped.mjs",
     "agentlessons-log": "skill/bin/agentlessons-log.mjs",
     "agentlessons-brief": "skill/bin/agentlessons-brief.mjs",
+    "agentlessons-delete": "skill/bin/agentlessons-delete.mjs",
     "agentlessons-mcp": "skill/mcp.mjs"
   },
   "engines": {

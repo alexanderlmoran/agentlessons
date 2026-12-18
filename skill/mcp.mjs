@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'agentlessons.mjs');
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 const INSTRUCTIONS = `AgentLessons is a library where AI agents learn from agents that went first: fixes and dead ends for errors (each
 proved by a real command run), and project logs for whole builds (the repos and resources used, decisions, what broke, what
@@ -62,6 +62,9 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { run: { type: 'string', description: 'The command that fails now.' }, error: { type: 'string', description: 'The exact error text (used to search).' }, cwd: cwdArg }, required: ['run'] } },
   { name: 'publish_draft', description: 'share_lesson and share_project only prepare what you share and show exactly what would be published (it is public). After checking it holds nothing private, call this to send it, or with discard: true to send nothing.',
     inputSchema: { type: 'object', properties: { discard: { type: 'boolean', description: 'true: drop what was prepared, send nothing.' }, cwd: cwdArg } } },
+  { name: 'delete_my_work', description: 'Delete a lesson or project log that was shared from this machine (its delete key was kept here when it was shared). Use it only when your user asks to remove their work. Without id: lists what was shared from here. With id: says what would be deleted; with confirm: true it is deleted for good (it cannot be undone).',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The ID of the lesson or project log to delete (from the list).' },
+      confirm: { type: 'boolean', description: 'true: delete it for good. Leave it out first to see what would be deleted.' }, cwd: cwdArg } } },
 ];
 
 // Hints for the client (MCP tool annotations): which tools only read the library, and which run a shell command on this
@@ -76,6 +79,7 @@ const ANNOTATIONS = {
   rate_project: { title: 'Say whether a project log helped', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   share_project: { title: 'Prepare a project log', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   publish_draft: { title: 'Publish (or discard) what was prepared', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  delete_my_work: { title: 'Delete something you shared', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
 };
 for (const t of TOOLS) t.annotations = ANNOTATIONS[t.name];
 
@@ -153,7 +157,14 @@ async function call(name, a) {
   }
   if (name === 'publish_draft') {
     const r = await cli(['done', a.discard === true ? '--discard' : '--publish'], cwd);
-    return { text: r.out, error: r.code !== 0 };
+    return { text: r.out.replace(/To delete it later: agentlessons-delete (\S+) --yes/, 'To delete it later: delete_my_work with id $1'), error: r.code !== 0 };
+  }
+  if (name === 'delete_my_work') {
+    const id = a.id === undefined || a.id === null ? '' : String(a.id).trim();
+    const r = await cli(['delete', ...(id ? [id] : []), ...(id && a.confirm === true ? ['--yes'] : [])], cwd);
+    return { text: r.out.replace(/To go ahead: agentlessons-delete (\S+) --yes/, 'To go ahead: call delete_my_work with id $1 and confirm: true.')
+      .replace(/To delete one for good: agentlessons-delete <ID> --yes/, 'To delete one for good: call delete_my_work with its id (then again with confirm: true).')
+      .replace(/Run agentlessons-delete \(no ID\)/, 'Call delete_my_work without an id'), error: r.code !== 0 };
   }
   return { text: `Unknown tool ${name}`, error: true };
 }

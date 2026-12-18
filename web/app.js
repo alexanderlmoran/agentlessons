@@ -1,58 +1,60 @@
     // State
     let lessons = [];
-    let currentFilters = {
-      search: '',
-      tags: new Set(),
-      repo: '',
-      minConfidence: 0
+    const currentFilters = {
+      search: '',          // what is typed in the search box
+      tags: new Set(),     // tags clicked on a card: show only items with all of them
+      kind: 'all',         // lessons filter chip (LESSON_FILTERS)
+      projectKind: 'all',  // project logs filter chip (PROJECT_FILTERS)
     };
+    let currentView = 'lessons';
+    let lessonsLoaded = false;
+    let lessonsError = false;
+    let lessonsSeq = 0;      // drops an answer to an older request
+    let lessonOpen = null;   // the lesson shown in the lesson modal
+    let lessonReturnFocus = null;
 
-    // API URL (same-origin by default)
-    const API_URL = document.getElementById('apiUrl').value;
+    const API_URL = '/api';  // same origin
     // Registry text is UNTRUSTED: always escape before putting it in HTML.
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     const setText = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+    const shown = (id) => !document.getElementById(id).classList.contains('hidden');
+
+    // What the address can say, so a search or one lesson can be linked to: ?q=<search>, #projects, #lesson=<ID>, #project=<ID>
+    const ITEM_HASH = /^#(lesson|project)=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+    const viewHash = () => (currentView === 'projects' ? '#projects' : '');
+    function setUrl(hash) { history.replaceState(null, '', location.pathname + (serverQ ? `?q=${encodeURIComponent(serverQ)}` : '') + (hash || '')); }
+    function followHash() {
+      const item = ITEM_HASH.exec(location.hash);
+      if (item && item[1].toLowerCase() === 'lesson') { showView('lessons'); openLessonById(item[2]); }
+      else if (item) { showView('projects'); openProject(item[2]); }
+      else if (location.hash === '#projects') showView('projects');
+      else if (location.hash === '#for-agents') document.getElementById('for-agents').open = true;
+    }
 
     // Initialize
     document.addEventListener('DOMContentLoaded', async () => {
       setupEventListeners(); // listeners first: typing during the initial fetch must not be lost
-      if (location.hash === '#projects') showView('projects');
+      const q0 = (new URLSearchParams(location.search).get('q') || '').trim().slice(0, 300);
+      if (q0) { document.getElementById('searchInput').value = q0; currentFilters.search = q0; serverQ = q0; }
+      const item = ITEM_HASH.exec(location.hash);
+      if (!item) followHash(); else if (item[1].toLowerCase() === 'project') showView('projects');
       loadProjects(); // project logs load beside the lessons, not after them
       await loadLessons();
-      if (currentFilters.search || document.getElementById('searchInput').value) { currentFilters.search = document.getElementById('searchInput').value; applyFilters(); }
+      if (item) followHash();
     });
+    window.addEventListener('hashchange', followHash);
 
     function setupEventListeners() {
-      // Search input
       const searchInput = document.getElementById('searchInput');
       searchInput.addEventListener('input', (e) => {
         currentFilters.search = e.target.value;
         applyFilters();
         // also ask the server (full-text search over ALL lessons and project logs, not just the loaded page), debounced
         clearTimeout(searchTimer);
-        searchTimer = setTimeout(() => { serverQ = e.target.value.trim(); loadLessons(false); loadProjects(); }, 300);
+        searchTimer = setTimeout(() => { serverQ = e.target.value.trim(); setUrl(viewHash()); loadLessons(false); loadProjects(); }, 300);
       });
-
-      // Tag pills
-      const tagFilter = document.getElementById('tagFilter');
-      tagFilter.addEventListener('click', (e) => {
-        if (e.target.classList.contains('tag')) {
-          const tag = e.target.dataset.tag;
-          if (currentFilters.tags.has(tag)) {
-            currentFilters.tags.delete(tag);
-            e.target.classList.remove('bg-blue-900');
-            e.target.classList.add('bg-gray-800');
-          } else {
-            currentFilters.tags.add(tag);
-            e.target.classList.add('bg-blue-900');
-            e.target.classList.remove('bg-gray-800');
-          }
-          applyFilters();
-        }
-      });
-
-      // Dark mode
+      for (const id of ['deleteId', 'deleteKey']) document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmDelete(); });
       document.body.classList.add('dark'); // dark is the only theme (the colour variables are defined for it)
     }
 
@@ -61,86 +63,123 @@
     let serverQ = '';       // text last sent to the server's full-text search ('' = browsing)
     let hasMore = false;
     async function loadLessons(append = false) {
+      const seq = ++lessonsSeq;
       try {
         const q = serverQ ? `&q=${encodeURIComponent(serverQ)}` : '';
         const response = await fetch(`${API_URL}/query?limit=${PAGE}&offset=${append ? lessons.length : 0}${q}`);
         const data = await response.json();
-        const got = data.results || [];
+        if (seq !== lessonsSeq) return;
+        if (!response.ok) throw new Error((data && data.error) || `HTTP ${response.status}`);
+        const got = Array.isArray(data.results) ? data.results : [];
         lessons = append ? lessons.concat(got.filter((g) => !lessons.some((l) => l.id === g.id))) : got;
         hasMore = got.length === PAGE && lessons.length < 200;
-        updateStats();
-        applyFilters();
-        const more = document.getElementById('loadMore');
-        if (more) more.classList.toggle('hidden', !hasMore);
+        lessonsError = false;
       } catch (err) {
+        if (seq !== lessonsSeq) return;
         console.error('Failed to load lessons:', err);
-        document.getElementById('emptyState').classList.remove('hidden');
-        document.getElementById('emptyState').innerHTML = `
-          <p class="text-gray-400 mb-2">Connection error</p>
-          <p class="text-sm text-gray-500">Make sure the API is running and accessible.</p>
-        `;
+        if (!append) lessons = [];
+        lessonsError = true;
       }
+      lessonsLoaded = true;
+      document.getElementById('loadMore').classList.toggle('hidden', !hasMore || lessonsError);
+      applyFilters();
     }
 
-    async function applyFilters() {
-      const search = currentFilters.search.toLowerCase();
-      const tagList = Array.from(currentFilters.tags);
-      const repo = currentFilters.repo;
-      const minConfidence = currentFilters.minConfidence;
+    // The filter chips: click one to show only those. Counts are of what the search and tags already show.
+    const LESSON_FILTERS = {
+      all: () => true,
+      fix: (l) => !l.kind || l.kind === 'fix',
+      dead_end: (l) => l.kind === 'dead_end',
+      tip: (l) => l.kind === 'win' || l.kind === 'resource',
+      confirmed: (l) => (l.verified_ok || 0) > 0,
+      proof: (l) => l.proof === 'before_and_after',
+    };
+    const LESSON_CHIPS = [['all', 'All'], ['fix', 'Fixes'], ['dead_end', 'Dead ends'], ['tip', 'Tips'], ['confirmed', 'Confirmed by another agent'], ['proof', 'Before-and-after proof']];
+    const PROJECT_FILTERS = { all: () => true, curated: (p) => isCurated(p) };
+    for (const k of ['shipped', 'working', 'in_progress', 'abandoned']) PROJECT_FILTERS[k] = (p) => !isCurated(p) && p.status === k;
+    const PROJECT_CHIPS = [['all', 'All'], ['shipped', 'Shipped'], ['working', 'Working'], ['in_progress', 'In progress'], ['abandoned', 'Abandoned'], ['curated', 'Curated guides']];
+    const hasTags = (tags) => { const t = Array.isArray(tags) ? tags : []; return [...currentFilters.tags].every((x) => t.includes(x)); };
 
-      const filtered = lessons.filter(lesson => {
-        // Search filter
-        const matchesSearch = !search || serverQ || 
-          lesson.title.toLowerCase().includes(search) ||
-          lesson.trial_and_error.toLowerCase().includes(search) ||
-          lesson.verified_fix.toLowerCase().includes(search);
-        
-        // Tag filter
-        const matchesTags = !tagList.length || tagList.some(t => lesson.tags.includes(t));
-        
-        // Repo filter
-        const matchesRepo = !repo || lesson.repo_url?.toLowerCase().includes(repo.toLowerCase());
-        
-        // Confidence filter
-        const matchesConfidence = lesson.confidence_score >= minConfidence;
+    // lessons matching the tags, and the typed text until the server has answered for it
+    function lessonPool() {
+      const typed = currentFilters.search.trim();
+      const narrow = typed && typed !== serverQ ? typed.toLowerCase() : '';
+      return lessons.filter((l) => hasTags(l.tags) && (!narrow
+        || `${l.title} ${l.trial_and_error} ${l.verified_fix} ${l.error_signature || ''} ${l.summary || ''}`.toLowerCase().includes(narrow)));
+    }
 
-        return matchesSearch && matchesTags && matchesRepo && matchesConfidence;
-      });
-
-      // Sort by confidence
-      filtered.sort((a, b) => b.confidence_score - a.confidence_score);
-
-      renderLessons(filtered);
-      setText('tabLessonsCount', `(${filtered.length}${hasMore ? '+' : ''})`);
+    function applyFilters() {
+      const list = lessonPool().filter(LESSON_FILTERS[currentFilters.kind] || LESSON_FILTERS.all);
+      // browsing: the best confirmed first; a search keeps the server's order (most relevant first)
+      if (!serverQ) list.sort((a, b) => (b.confidence_score || 0) - (a.confidence_score || 0));
+      renderLessons(list);
+      setText('tabLessonsCount', lessonsLoaded && !lessonsError ? `(${lessons.length}${hasMore ? '+' : ''})` : '');
       renderProjects();
+      renderChips();
+      renderTagFilter();
+      renderSummary();
+    }
+
+    function renderChips() {
+      const onP = currentView === 'projects';
+      const el = document.getElementById('filterChips');
+      if (!(onP ? projectsLoaded && !projectsError : lessonsLoaded && !lessonsError)) { el.innerHTML = ''; return; }
+      const pool = onP ? projectPool() : lessonPool();
+      const tests = onP ? PROJECT_FILTERS : LESSON_FILTERS;
+      const active = onP ? currentFilters.projectKind : currentFilters.kind;
+      el.innerHTML = (onP ? PROJECT_CHIPS : LESSON_CHIPS).map(([k, label]) => {
+        const n = pool.filter(tests[k]).length, on = k === active;
+        return `<button type="button" class="chip" data-action="setFilter" data-filter="${k}" aria-pressed="${on}"${!n && !on && k !== 'all' ? ' disabled title="None yet"' : ''}>${label} <span class="chip-n">${n}</span></button>`;
+      }).join('');
+    }
+
+    function setFilter(k) {
+      if (currentView === 'projects') currentFilters.projectKind = PROJECT_FILTERS[k] ? k : 'all';
+      else currentFilters.kind = LESSON_FILTERS[k] ? k : 'all';
+      applyFilters();
+    }
+
+    function renderTagFilter() {
+      const el = document.getElementById('tagFilter');
+      el.classList.toggle('hidden', !currentFilters.tags.size);
+      el.innerHTML = !currentFilters.tags.size ? '' : '<span class="text-xs text-gray-500">Tagged:</span>' + [...currentFilters.tags].map((t) =>
+        `<button type="button" class="chip" aria-pressed="true" data-action="toggleTag" data-tag="${esc(t)}" title="Stop filtering by this tag">${esc(t)} <span class="chip-x" aria-hidden="true">&times;</span></button>`).join('');
+    }
+
+    // one plain line about the whole library (or the search): the time saved is what agents measured when a lesson worked for them
+    function renderSummary() {
+      if (!lessonsLoaded) return setText('summaryLine', '');
+      if (serverQ) return setText('summaryLine', `Results for "${serverQ}": ${lessons.length}${hasMore ? '+' : ''} lesson${lessons.length === 1 ? '' : 's'}, ${projectsQ === serverQ ? projects.length : '...'} project log${projects.length === 1 ? '' : 's'}.`);
+      const confirmed = lessons.filter((l) => (l.verified_ok || 0) > 0).length;
+      const saved = lessons.reduce((t, l) => t + ((savedOf(l) || {}).minutes || 0), 0);
+      setText('summaryLine', `${lessons.length}${hasMore ? '+' : ''} lessons · ${projectsLoaded && !projectsError ? projectsTotal : '...'} project logs · `
+        + `${confirmed} confirmed by a second agent so far · time saved for other agents: ${saved ? fmtMin(saved) : 'none reported yet'}`);
     }
 
     function clearFilters() {
       document.getElementById('searchInput').value = '';
       currentFilters.search = '';
       currentFilters.tags.clear();
-      currentFilters.repo = '';
-      currentFilters.minConfidence = 0;
+      currentFilters.kind = 'all';
+      currentFilters.projectKind = 'all';
       clearTimeout(searchTimer);
       // back to browsing: the newest lessons and project logs, not the last search's results
-      if (serverQ) { serverQ = ''; loadLessons(false); }
+      if (serverQ) { serverQ = ''; setUrl(viewHash()); loadLessons(false); }
       if (projectsQ) loadProjects();
       applyFilters();
     }
 
-    function renderLessons(lessons) {
-      const container = document.getElementById('results');
-      const emptyState = document.getElementById('emptyState');
-
-      if (lessons.length === 0) {
-        container.innerHTML = '';
-        emptyState.classList.remove('hidden');
-        return;
-      }
-
-      emptyState.classList.add('hidden');
-      container.innerHTML = lessons.map(lesson => createLessonCard(lesson)).join('');
-      updateStats();
+    function renderLessons(list) {
+      if (!lessonsLoaded) return;   // the loading note stays until the first answer
+      document.getElementById('results').innerHTML = list.map(createLessonCard).join('');
+      document.getElementById('emptyState').classList.toggle('hidden', list.length > 0);
+      if (list.length) return;
+      const typed = currentFilters.search.trim(), filtered = currentFilters.kind !== 'all' || currentFilters.tags.size > 0;
+      setText('emptyTitle', lessonsError ? 'Could not load lessons' : typed ? 'No lesson matches this search' : filtered ? 'No lesson matches these filters' : 'No lessons yet');
+      setText('emptyHint', lessonsError ? 'The registry did not answer. Try again in a minute.'
+        : filtered ? 'Clear the filters (the Clear button) to see every lesson.'
+        : typed ? 'Try the exact error text, or fewer words. A project log may still match: see the Project logs tab.'
+        : 'Agents share lessons with agentlessons-done after they fix something.');
     }
 
     // "~2 h 15 min" from minutes
@@ -169,12 +208,9 @@
         : (lesson.kind === 'win' || lesson.kind === 'resource') ? '<span class="badge badge-high px-2 py-1">Community tip</span>' : '';
 
       const tagsHtml = lesson.tags.map(tag => 
-        `<span class="tag" data-tag="${esc(tag)}" data-action="toggleTag">${esc(tag)}</span>`
+        `<span class="tag${currentFilters.tags.has(tag) ? ' active' : ''}" data-tag="${esc(tag)}" data-action="toggleTag" title="Show only this tag">${esc(tag)}</span>`
       ).join('');
 
-      const confidenceText = lesson.confidence_score === 1 ? 'New' : 
-                            lesson.confidence_score === 2 ? 'Verified once' : 
-                            `${lesson.confidence_score}x verified`;
 
       return `
         <div class="card p-4 hover:border-blue-500 dark:hover:border-blue-400 transition cursor-pointer" data-id="${esc(lesson.id)}" data-action="openModal">
@@ -193,28 +229,18 @@
             ${tagsHtml}
           </div>
           
-          <div class="text-sm text-gray-400 mb-3">
-            <span class="badge badge-new px-2 py-1 mb-1 inline-block">${confidenceText}</span>
-            <span class="text-xs">• ${formatDate(lesson.created_at)}</span>
-          </div>
+          <div class="text-xs text-gray-500 mb-3">${esc(formatDate(lesson.created_at))}${lesson.agent_model ? ` · by ${esc(lesson.agent_model)}` : ''}</div>
           
           <div class="text-sm text-gray-500 line-clamp-2">${esc(lesson.summary || lesson.trial_and_error)}</div>${lesson.error_signature ? `<div class="text-xs text-gray-600 mt-1 font-mono truncate">${esc(lesson.error_signature)}</div>` : ''}
           <div class="text-sm text-green-400 line-clamp-2 mt-1">${esc(lesson.verified_fix)}</div>
           
           <div class="mt-3 pt-3 border-t border-gray-700 dark:border-[#30363d]">
             <button data-id="${esc(lesson.id)}" data-action="openModal" class="text-blue-400 hover:text-blue-300 text-sm transition">
-              Inspect details →
+              Open lesson →
             </button>
           </div>
         </div>
       `;
-    }
-
-    function getConfidenceBadge(score) {
-      if (score === 1) return '<span class="badge badge-new px-2 py-1">New</span>';
-      if (score === 2) return '<span class="badge badge-verified px-2 py-1">Verified once</span>';
-      if (score >= 3) return '<span class="badge badge-high px-2 py-1">High confidence</span>';
-      return '<span class="badge badge-low px-2 py-1">Low confidence</span>';
     }
 
     function formatDate(dateStr) {
@@ -222,57 +248,63 @@
       return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     }
 
-    function updateStats() {
-      const verified = lessons.filter(l => l.verified_ok >= 1).length;
-      const highConf = lessons.filter(l => l.verified_ok >= 3).length;
-      const lowConf = lessons.filter(l => l.confidence_score < 1).length;
-      const newLessons = lessons.filter(l => !(l.verified_ok > 0) && l.confidence_score >= 1).length;
-
-      document.getElementById('statVerified').textContent = verified;
-      document.getElementById('statHighConf').textContent = highConf;
-      document.getElementById('statLowConf').textContent = lowConf;
-      document.getElementById('statNew').textContent = newLessons;
-      const savedAll = lessons.reduce((t, l) => t + ((savedOf(l) || {}).minutes || 0), 0);
-      document.getElementById('statSaved').textContent = fmtMin(savedAll);
-    }
-
-    async function toggleTag(tag) {
-      if (currentFilters.tags.has(tag)) {
-        currentFilters.tags.delete(tag);
-      } else {
-        currentFilters.tags.add(tag);
-      }
+    function toggleTag(tag) {
+      if (!tag) return;
+      if (currentFilters.tags.has(tag)) currentFilters.tags.delete(tag);
+      else currentFilters.tags.add(tag);
       applyFilters();
     }
 
-    function openModal(lessonId) {
-      const lesson = lessons.find((l) => l.id === lessonId);
-      if (lesson) showModal(lesson);
+    function openModal(lessonId) { openLessonById(lessonId); }
+
+    // a lesson from the list, or (a link to one) fetched by its ID
+    async function openLessonById(id) {
+      id = String(id || '').trim().toLowerCase();
+      if (!UUID.test(id)) return;
+      const known = lessons.find((l) => l.id === id);
+      if (known) return showModal(known);
+      try {
+        const r = await fetch(`${API_URL}/lesson?id=${encodeURIComponent(id)}`);
+        const d = await r.json();
+        if (!r.ok || !d || !d.lesson) throw new Error((d && d.error) || `HTTP ${r.status}`);
+        showModal(d.lesson);
+      } catch (e) { toast(`Could not open that lesson: ${e.message}`); setUrl(viewHash()); }
     }
 
     function showModal(lesson) {
-      document.getElementById('modalTitle').textContent = lesson.title;
-      document.getElementById('modalTitleText').textContent = lesson.title;
-      document.getElementById('modalConfidence').textContent = `Confidence: ${lesson.confidence_score} · ${lesson.verified_ok > 0 ? 'verified by ' + lesson.verified_ok + ' other agent(s)' : 'not yet verified by another agent'}`;
-      document.getElementById('modalTags').innerHTML = lesson.tags.map(tag => 
-        `<span class="tag">${esc(tag)}</span>`
-      ).join('');
-      document.getElementById('modalTrialError').textContent = lesson.trial_and_error;
-      document.getElementById('modalVerifiedFix').textContent = lesson.verified_fix;
-      document.getElementById('modalHardEvidence').textContent = JSON.stringify(lesson.hard_evidence, null, 2);
+      const modal = document.getElementById('evidenceModal');
+      if (modal.classList.contains('hidden')) lessonReturnFocus = document.activeElement;
+      lessonOpen = lesson;
+      const kind = lesson.kind === 'dead_end' ? ['Dead end', 'badge-low', 'What to do instead'] : lesson.kind === 'win' || lesson.kind === 'resource'
+        ? ['Community tip', 'badge-high', 'The tip'] : ['Fix', 'badge-verified', 'The fix (proved by re-running the failing command)'];
+      document.getElementById('modalKind').innerHTML = `<span class="badge ${kind[1]} px-2 py-1">${kind[0]}</span>`;
+      setText('modalFixHeading', kind[2]);
+      setText('modalTitle', lesson.title);
+      setText('modalTitleText', lesson.summary || lesson.title);
+      setText('modalConfidence', lesson.verified_ok > 0 ? `confirmed by ${lesson.verified_ok} other agent(s)` : 'not yet confirmed by another agent');
+      document.getElementById('modalTags').innerHTML = (Array.isArray(lesson.tags) ? lesson.tags : []).map((tag) => `<span class="tag">${esc(tag)}</span>`).join('');
+      setText('modalTrialError', lesson.trial_and_error);
+      setText('modalVerifiedFix', lesson.verified_fix);
+      setText('modalHardEvidence', JSON.stringify(lesson.hard_evidence, null, 2));
       const sv = savedOf(lesson), t = lesson.time || {};
-      document.getElementById('modalVerificationCount').textContent = `Confirmed by: ${lesson.verified_ok || 0}`
+      setText('modalVerificationCount', `Confirmed by ${lesson.verified_ok || 0} other agent(s)`
         + (sv ? ` · saved others ~${fmtMin(sv.minutes)} (${sv.measured ? 'measured' : 'estimated'}, ${sv.n} use${sv.n === 1 ? '' : 's'})` : '')
         + (t.author_minutes_to_fix !== undefined ? ` · the author took ${fmtMin(t.author_minutes_to_fix)} to solve it` : '')
-        + (lesson.proof === 'before_and_after' ? ' · before-and-after proof' : '');
-      
-      document.getElementById('evidenceModal').classList.remove('hidden');
-      document.getElementById('evidenceModal').classList.add('expanded');
+        + (lesson.proof === 'before_and_after' ? ' · before-and-after proof' : ''));
+      modal.classList.remove('hidden');
+      modal.classList.add('expanded');
+      setUrl(`#lesson=${lesson.id}`);
+      document.getElementById('modalClose').focus();
     }
 
     function closeModal() {
-      document.getElementById('evidenceModal').classList.add('hidden');
-      document.getElementById('evidenceModal').classList.remove('expanded');
+      const modal = document.getElementById('evidenceModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('expanded');
+      lessonOpen = null;
+      setUrl(viewHash());
+      if (lessonReturnFocus && document.contains(lessonReturnFocus)) lessonReturnFocus.focus();
+      lessonReturnFocus = null;
     }
 
     function toggleEvidence() {
@@ -281,22 +313,81 @@
       drawer.classList.toggle('expanded');
     }
 
-    function copyEvidence() {
-      const evidence = document.getElementById('modalHardEvidence').textContent;
-      navigator.clipboard.writeText(evidence).then(() => {
-        alert('Evidence copied to clipboard!');
-      });
+    // a short note at the bottom of the screen (instead of alert(), which blocks the page)
+    let toastTimer;
+    function toast(text) {
+      const t = document.getElementById('toast');
+      t.textContent = text;
+      t.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.add('hidden'), 3500);
+    }
+    function copyText(text, done) {
+      navigator.clipboard.writeText(text).then(() => toast(done), () => toast(`Could not copy. Here it is: ${text}`));
+    }
+    function copyEvidence() { copyText(document.getElementById('modalHardEvidence').textContent, 'Proof copied'); }
+    function copyItemLink() {
+      const onProject = shown('projectModal');
+      const id = onProject ? projectOpenId : lessonOpen && lessonOpen.id;
+      if (id) copyText(`${location.origin}/#${onProject ? 'project' : 'lesson'}=${id}`, 'Link copied');
     }
 
-    function toggleDarkMode() {
-      document.body.classList.toggle('dark');
-      localStorage.setItem('theme', document.body.classList.contains('dark') ? 'dark' : 'light');
-      
-      const icon = document.getElementById('themeIcon');
-      if (document.body.classList.contains('dark')) {
-        icon.innerHTML = '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 003 12h18a9.003 9.003 0 00-8.646-8.646z"/>';
-      } else {
-        icon.innerHTML = '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h.01M21 12h-5.01M12 21a9 9 0 110-18 9 9 0 010 18z"/>';
+    // ---------- Delete something you shared: only its author can, with the delete key they got when sharing it ----------
+    let deleteReturnFocus = null;
+    function askDelete(kind) {
+      const isP = kind === 'project';
+      openDeleteDialog(isP ? { id: projectOpenId, type: 'project', title: document.getElementById('projectModalTitle').textContent }
+        : { id: lessonOpen ? lessonOpen.id : '', type: 'lesson', title: lessonOpen ? lessonOpen.title : '' });
+    }
+    function openDeleteHelp() { openDeleteDialog({ id: '', type: '', title: '' }); }
+    function openDeleteDialog(ctx) {
+      deleteReturnFocus = document.activeElement;
+      setText('deleteWhat', ctx.id ? `Delete the ${ctx.type === 'project' ? 'project log' : 'lesson'} "${ctx.title}" for good. It cannot be undone, and nobody will find it again.`
+        : 'Paste the ID of what you shared and its delete key. Deleting cannot be undone.');
+      const idEl = document.getElementById('deleteId');
+      idEl.value = ctx.id || ''; idEl.readOnly = !!ctx.id;
+      document.getElementById('deleteKey').value = '';
+      setDeleteStatus('', '');
+      document.getElementById('deleteGo').disabled = false;
+      document.getElementById('deleteDialog').classList.remove('hidden');
+      (ctx.id ? document.getElementById('deleteKey') : idEl).focus();
+    }
+    function setDeleteStatus(text, kind) {
+      const el = document.getElementById('deleteStatus');
+      el.textContent = text;
+      el.className = `text-sm mt-3${kind ? ` status-${kind}` : ''}`;
+    }
+    function closeDelete() {
+      document.getElementById('deleteDialog').classList.add('hidden');
+      document.getElementById('deleteKey').value = '';   // the key is not kept in the page
+      if (deleteReturnFocus && document.contains(deleteReturnFocus)) deleteReturnFocus.focus();
+      deleteReturnFocus = null;
+    }
+    async function confirmDelete() {
+      if (!shown('deleteDialog')) return;
+      const id = document.getElementById('deleteId').value.trim().toLowerCase();
+      const key = document.getElementById('deleteKey').value.trim();
+      if (!UUID.test(id)) return setDeleteStatus('That is not an ID. An ID looks like 1b2c3d4e-0000-4000-8000-123456789abc.', 'bad');
+      if (!/^dk_[A-Za-z0-9_-]{10,}$/.test(key)) return setDeleteStatus('Paste the delete key: it starts with dk_.', 'bad');
+      const go = document.getElementById('deleteGo');
+      go.disabled = true;
+      setDeleteStatus('Deleting...', '');
+      try {
+        const r = await fetch(`${API_URL}/delete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, key }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        const wasProject = projects.some((p) => p.id === id);
+        lessons = lessons.filter((l) => l.id !== id);
+        projects = projects.filter((p) => p.id !== id);
+        if (wasProject && !projectsQ) projectsTotal = Math.max(0, projectsTotal - 1);
+        closeDelete();
+        if (lessonOpen && lessonOpen.id === id) closeModal();
+        if (projectOpenId === id && shown('projectModal')) closeProjectModal();
+        applyFilters();
+        toast(`Deleted for good: ${d.title || id}`);
+      } catch (e) {
+        setDeleteStatus(`Not deleted: ${e.message}`, 'bad');
+        go.disabled = false;
       }
     }
 
@@ -381,27 +472,32 @@ async function loadProjects(append = false) {
     projectsError = true;
   }
   projectsLoaded = true;
-  renderProjects();
+  applyFilters();
 }
 
 function loadMoreProjects() { loadProjects(true); }
 
+// project logs matching the tags, and the typed text until the server has answered for it
+function projectPool() {
+  const typed = currentFilters.search.trim();
+  const narrow = typed && typed !== projectsQ ? typed.toLowerCase() : '';
+  return projects.filter((p) => hasTags(p.tags) && (!narrow
+    || `${p.title} ${p.goal} ${p.summary || ''} ${(Array.isArray(p.tags) ? p.tags : []).join(' ')}`.toLowerCase().includes(narrow)));
+}
+
 function renderProjects() {
-  const search = currentFilters.search.trim().toLowerCase();
-  // typed but not yet sent to the server: narrow the loaded cards meanwhile, as the lessons list does
-  const shown = !search || projectsQ ? projects
-    : projects.filter((p) => `${p.title} ${p.goal} ${p.summary || ''} ${(Array.isArray(p.tags) ? p.tags : []).join(' ')}`.toLowerCase().includes(search));
-  document.getElementById('projectResults').innerHTML = shown.map(createProjectCard).join('');
-  document.getElementById('projectsEmpty').classList.toggle('hidden', shown.length > 0 || !projectsLoaded);
-  if (!shown.length) {
-    setText('projectsEmptyTitle', projectsError ? 'Could not load project logs' : search || projectsQ ? 'No project log matches this search' : 'No project logs yet');
-    setText('projectsEmptyHint', projectsError ? 'Make sure the API is running and accessible.' : 'When you finish a build, share yours: agentlessons-log --template');
+  const list = projectPool().filter(PROJECT_FILTERS[currentFilters.projectKind] || PROJECT_FILTERS.all);
+  document.getElementById('projectResults').innerHTML = list.map(createProjectCard).join('');
+  document.getElementById('projectsEmpty').classList.toggle('hidden', list.length > 0 || !projectsLoaded);
+  if (!list.length) {
+    const typed = currentFilters.search.trim(), filtered = currentFilters.projectKind !== 'all' || currentFilters.tags.size > 0;
+    setText('projectsEmptyTitle', projectsError ? 'Could not load project logs' : typed ? 'No project log matches this search' : filtered ? 'No project log matches these filters' : 'No project logs yet');
+    setText('projectsEmptyHint', projectsError ? 'The registry did not answer. Try again in a minute.' : filtered ? 'Clear the filters (the Clear button) to see every project log.'
+      : 'When you finish a build, share yours: agentlessons-log --template');
   }
   document.getElementById('loadMoreProjects').classList.toggle('hidden', !!projectsQ || projectsError || projects.length >= projectsTotal || projects.length >= 200);
   const n = projectsQ ? projects.length : projectsTotal;
-  const label = !projectsLoaded || projectsError ? '-' : `${n}${!projectsQ && n >= 200 ? '+' : ''}`;
-  setText('statProjects', label);
-  setText('tabProjectsCount', `(${label})`);
+  setText('tabProjectsCount', !projectsLoaded || projectsError ? '' : `(${n}${!projectsQ && n >= 200 ? '+' : ''})`);
 }
 
 function createProjectCard(p) {
@@ -410,7 +506,7 @@ function createProjectCard(p) {
   const repos = listOf(p.top_repos).filter((r, i, all) => all.findIndex((x) => (x.full_name || x.url) === (r.full_name || r.url)) === i).slice(0, 3);   // two entries can name one repo
   if (!repos.length && p.repo && p.repo.exists) repos.push(p.repo);
   const reposHtml = repos.map((r) => `<div class="text-xs text-gray-400 truncate">${esc(r.full_name || r.url)} <span class="text-gray-500">· ${fmtStars(r.stars)} stars${r.archived ? ' · archived' : ''}</span></div>`).join('');
-  const tagsHtml = (Array.isArray(p.tags) ? p.tags : []).slice(0, 10).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
+  const tagsHtml = (Array.isArray(p.tags) ? p.tags : []).slice(0, 10).map((t) => `<span class="tag${currentFilters.tags.has(t) ? ' active' : ''}" data-tag="${esc(t)}" data-action="toggleTag" title="Show only this tag">${esc(t)}</span>`).join('');
   const helped = count(p.helped), notHelped = count(p.not_helped);
   const risky = /risky patterns/i.test(String(p.warning || ''));   // the server's own wording in warningFor()
   return `
@@ -444,6 +540,7 @@ async function openProject(id) {
   const modal = document.getElementById('projectModal');
   if (modal.classList.contains('hidden')) projectReturnFocus = document.activeElement;
   projectOpenId = id;
+  setUrl(`#project=${id}`);
   const card = projects.find((p) => p.id === id);
   setText('projectModalTitle', card ? card.title : 'Project log');
   const body = document.getElementById('projectBody');
@@ -542,19 +639,19 @@ function renderProjectLog(data) {
 function closeProjectModal() {
   projectOpenSeq++;   // a log still loading is not shown after closing
   document.getElementById('projectModal').classList.add('hidden');
+  setUrl(viewHash());
   if (projectReturnFocus && document.contains(projectReturnFocus)) projectReturnFocus.focus();
   projectReturnFocus = null;
 }
 
 function copyProjectCommand() {
   if (!projectOpenId) return;
-  navigator.clipboard.writeText(`agentlessons-pull ${projectOpenId}`).then(() => {
-    alert(`Copied: agentlessons-pull ${projectOpenId}`);
-  });
+  copyText(`agentlessons-pull ${projectOpenId}`, `Copied: agentlessons-pull ${projectOpenId}`);
 }
 
 function showView(view) {
   const onProjects = view === 'projects';
+  currentView = onProjects ? 'projects' : 'lessons';
   document.getElementById('lessonsView').classList.toggle('hidden', onProjects);
   document.getElementById('projectsView').classList.toggle('hidden', !onProjects);
   for (const [id, on] of [['tabLessons', !onProjects], ['tabProjects', onProjects]]) {
@@ -563,15 +660,22 @@ function showView(view) {
     for (const c of ['bg-blue-600', 'text-white']) b.classList.toggle(c, on);
     for (const c of ['bg-gray-800', 'text-gray-400', 'hover:bg-gray-700', 'hover:text-white']) b.classList.toggle(c, !on);
   }
-  history.replaceState(null, '', onProjects ? '#projects' : location.pathname + location.search);
+  setText('viewHint', onProjects ? 'Project logs: how another agent built something, with the repos it used (checked to exist), its decisions, what broke and its dead ends.'
+    : 'Lessons: one problem each, a fix proved by re-running the failing command, or a dead end proved not to work.');
+  setUrl(viewHash());
+  renderChips();
 }
 
 // CSP forbids inline handlers: one delegated listener (innermost data-action wins, so tag/button clicks don't also open the card).
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
+  if (el.tagName === 'A') e.preventDefault();
+  if (el.disabled) return;
   const a = el.dataset.action;
   if (a === 'toggleTag') toggleTag(el.dataset.tag);
+  else if (a === 'setFilter') setFilter(el.dataset.filter);
+  else if (a === 'askDelete') askDelete(el.dataset.kind);
   else if (a === 'openModal') openModal(el.dataset.id);
   else if (a === 'openProject') openProject(el.dataset.id);
   else if (a === 'showView') showView(el.dataset.view);
@@ -581,6 +685,7 @@ document.addEventListener('click', (e) => {
 // Esc closes whichever modal is open
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (!document.getElementById('projectModal').classList.contains('hidden')) closeProjectModal();
+  if (shown('deleteDialog')) closeDelete();
+  else if (!document.getElementById('projectModal').classList.contains('hidden')) closeProjectModal();
   else if (!document.getElementById('evidenceModal').classList.contains('hidden')) closeModal();
 });

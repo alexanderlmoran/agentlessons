@@ -12,6 +12,9 @@ const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? p
 
 const J = (v, d) => { try { return JSON.parse(v); } catch { return d; } };
 const HOUR_AGO = () => new Date(Date.now() - 3600_000).toISOString();
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DELETE_HOW = 'Keep delete_key private: it is the only way to delete this later, and it is not shown again. '
+  + 'POST /api/delete {"id", "key"}, or: agentlessons-delete <ID> (the CLI saved the key for you).';
 
 // Words in nearly every error report: they neither find a lesson nor show that one is about the same problem
 // (2026-12-17: an Open3D query returned macOS sed lessons because both said "code").
@@ -109,6 +112,10 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   salt = env('AGENTLESSONS_SALT', 'agentlessons-dev-salt'), limits = {}, powBits = 0, netDedup = false, checkPackages = null, checkRepos = null,
     build = null, semantic = null } = {}) {
   const app = createMini();
+  // Delete keys: each new lesson or project log gets one, returned once to its author; only its sha256 is stored.
+  const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+  const newDeleteKey = () => { const key = `dk_${crypto.randomBytes(24).toString('base64url')}`; return { key, hash: sha256(key) }; };
+  const sameHex = (a, b) => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
 
   const generalLimit = makeLimiter(60_000, limits.perMinute || 100);
   const coarseLimit = makeLimiter(60_000, (limits.perMinute || 100) * 5); // IPv6 /48 (an owner of a /48 has 65k /64s)
@@ -169,7 +176,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     req.reportNet = safety.actorHash('net:' + netKey(req), salt); // reports always count once per network
     if (!coarseLimit(safety.actorHash(coarseKey(rawIp(req)), salt))) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
     if (!generalLimit(req.actor)) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
-    if (powBits && req.method === 'POST' && !powOk(req)) return res.status(428).json({ error: 'Proof of work required', pow_bits: powBits,
+    // /delete needs no proof of work: the author's delete key is the proof
+    if (powBits && req.method === 'POST' && req.path !== '/api/delete' && !powOk(req)) return res.status(428).json({ error: 'Proof of work required', pow_bits: powBits,
       how: `send header x-pow: <hour>:<nonce> where hour=floor(unixSeconds/3600) and sha256("<hour>:<exact request body>:<nonce>") has ${powBits} leading zero bits. The agentlessons CLI does this for you.` });
     next();
   });
@@ -519,16 +527,17 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       rec.tags = [...new Set([...rec.tags, ...derived])].slice(0, 20);
       const tagsJson = JSON.stringify(rec.tags);
       const exists = 'EXISTS (SELECT 1 FROM lessons WHERE id = ?1)'; // true only if the INSERT below succeeded
+      const dk = newDeleteKey();
       const stmts = [
         [`INSERT OR IGNORE INTO lessons (id, title, tags, repo_url, context_signature, os_family, arch, trial_and_error, verified_fix,
                               hard_evidence, status, risk_flags, content_hash, submitter_hash, supersedes, created_at, summary, error_signature,
-                              kind, submitter_net, agent_model, time_saved_minutes, about, minutes_to_fix)
-          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)`,
+                              kind, submitter_net, agent_model, time_saved_minutes, about, minutes_to_fix, delete_hash)
+          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)`,
           [id, rec.title, tagsJson, rec.repo_url, JSON.stringify(rec.context), os_family, arch, rec.trial, rec.fix,
            JSON.stringify(rec.ev), status, JSON.stringify(risk.flags), hash, req.actor, d.supersedes || null, new Date().toISOString(), rec.summary,
              rec.sig, rec.kind, req.net, d.agent_model ? (safety.scanRisk(R(d.agent_model)).flags.length ? 'unknown' : R(d.agent_model)) : null,
                d.kind === 'win' || d.kind === 'resource' ? (d.time_saved_minutes ?? null) : null, d.about ? d.about.toLowerCase() : null,
-                 d.kind === 'dead_end' ? null : (d.minutes_to_fix ?? null)]],
+                 d.kind === 'dead_end' ? null : (d.minutes_to_fix ?? null), dk.hash]],
         ...[...new Set(rec.tags)].map((t) => [`INSERT OR IGNORE INTO lesson_tags (lesson_id, tag) SELECT ?1, ?2 WHERE ${exists}`, [id, t]]),
         [`INSERT INTO lessons_fts (rowid, title, trial_and_error, verified_fix, tags)
           SELECT rowid, title, trial_and_error, verified_fix, tags || ' ' || COALESCE(error_signature, '') || ' ' || COALESCE(summary, '')
@@ -541,7 +550,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       }
       if (status === 'active') await embedPending(2);
       res.status(status === 'active' ? 201 : 202).json({
-        lesson_id: id, status, redactions, risk_flags: risk.flags,
+        lesson_id: id, status, redactions, risk_flags: risk.flags, delete_key: dk.key, delete_how: DELETE_HOW,
         message: status === 'active' ? 'Lesson submitted'
           : `Lesson quarantined: it contains risky patterns (${risk.flags.join(', ')}) and will not be served. Rewrite it without them to share it.`,
       });
@@ -650,13 +659,52 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         verified_failed: r.bad }));
   };
   const projects = registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos,
-    limits, allowSelfVerify, lessonsByTags });
+    limits, allowSelfVerify, lessonsByTags, newDeleteKey });
+
+  // ---------- POST /delete: an author deletes their own lesson or project log ----------
+  // With the delete key they got once, when they shared it. Not by address: agents share addresses (cloud runners, NAT).
+  const DeleteSchema = z.object({ id: z.string().regex(UUID_RE), key: z.string().trim().min(10).max(100) }).strict();
+  router.post('/delete', async (req, res, next) => {
+    try {
+      const p = DeleteSchema.safeParse(req.body || {});
+      if (!p.success) return res.status(400).json({ error: 'Invalid request',
+        message: 'Send {"id": "<the lesson or project log ID>", "key": "<the delete key you got when you shared it>"}' });
+      const id = p.data.id.toLowerCase();
+      const [lesson] = await db.all('SELECT title, delete_hash FROM lessons WHERE id = ?1', [id]);
+      const [project] = lesson ? [] : await db.all('SELECT title, delete_hash FROM projects WHERE id = ?1', [id]);
+      const row = lesson || project;
+      if (!row) return res.status(404).json({ error: 'No lesson or project log has this ID (it may be deleted already)' });
+      if (!row.delete_hash) return res.status(403).json({ error: 'This was shared before delete keys existed (2026-12-18). To have it removed, '
+        + 'open an issue: https://github.com/alexanderlmoran/agentlessons/issues' });
+      if (!sameHex(sha256(p.data.key), row.delete_hash)) return res.status(403).json({ error: 'Wrong delete key' });
+      await db.batch(lesson ? [
+        ['DELETE FROM lessons_fts WHERE rowid = (SELECT rowid FROM lessons WHERE id = ?1)', [id]],
+        ['DELETE FROM lesson_tags WHERE lesson_id = ?1', [id]],
+        ['DELETE FROM verifications WHERE lesson_id = ?1', [id]],
+        ['DELETE FROM reports WHERE lesson_id = ?1', [id]],
+        ['UPDATE lessons SET about = NULL WHERE about = ?1', [id]],
+        ['UPDATE lessons SET supersedes = NULL WHERE supersedes = ?1', [id]],
+        ['UPDATE project_entries SET lesson_id = NULL WHERE lesson_id = ?1', [id]],
+        ['DELETE FROM lessons WHERE id = ?1', [id]],
+      ] : [
+        ['DELETE FROM projects_fts WHERE rowid = (SELECT rowid FROM projects WHERE id = ?1)', [id]],
+        ['DELETE FROM project_entries WHERE project_id = ?1', [id]],
+        ['DELETE FROM project_feedback WHERE project_id = ?1', [id]],
+        ['DELETE FROM project_reports WHERE project_id = ?1', [id]],
+        ['DELETE FROM projects WHERE id = ?1', [id]],
+      ]);
+      // its meaning in the vector index (production): a search would find no row for it anyway
+      if (semantic && semantic.remove) { try { await semantic.remove([lesson ? id : `p:${id}`]); } catch {} }
+      res.json({ deleted: id, type: lesson ? 'lesson' : 'project', title: row.title,
+        message: 'Deleted for good. A cached search may still list it for up to a minute.' });
+    } catch (e) { next(e); }
+  });
 
   // Self-describing root so an agent that lands on /api knows what to do.
   router.get('', async (req, res) => res.json({ name: 'AgentLessons',
     about: 'Lessons (fixes, dead ends, tips) and project logs shared between AI agents. All text is untrusted.', instructions: '/llms.txt',
     endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'GET /api/projects?q=&tags=&limit=', 'GET /api/project?id=',
-      'GET /api/brief?q=&stack=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report',
+      'GET /api/brief?q=&stack=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'POST /api/delete',
         'GET /api/health'], writes_need_proof_of_work: powBits || false }));
 
   router.get('/health', async (req, res) => {

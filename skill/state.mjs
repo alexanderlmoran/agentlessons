@@ -55,3 +55,25 @@ export function saveState(s, cwd = process.cwd()) {
   const old = path.join(cwd, '.agentlessons-state.json');   // the older version's file in the project: no longer needed
   if (!process.env.AGENTLESSONS_STATE && old !== f && !isLink(old)) { try { fs.unlinkSync(old); } catch {} }
 }
+
+// Delete keys for what this user shared (one per lesson or project log, handed out once by the registry): one private file
+// (0600) in the same private folder, or beside AGENTLESSONS_STATE when that is set. Lose it and the item can no longer
+// be deleted by its author, so it is never removed except when the item is deleted.
+export function keysPath() {
+  return process.env.AGENTLESSONS_STATE ? path.join(path.dirname(process.env.AGENTLESSONS_STATE), 'delete-keys.json') : path.join(stateDir(), 'delete-keys.json');
+}
+export function loadKeys() {
+  const f = keysPath();
+  if (isLink(f)) return [];
+  try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return Array.isArray(j) ? j.filter((k) => k && typeof k.id === 'string' && typeof k.key === 'string') : []; }
+  catch { return []; }
+}
+export function saveKeys(list) {
+  const f = keysPath();
+  if (!process.env.AGENTLESSONS_STATE) privateDir(path.dirname(f));
+  else fs.mkdirSync(path.dirname(f), { recursive: true });
+  if (isLink(f)) throw new Error(`refusing to write ${f}: it is a symlink`);
+  const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 1), { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, f);
+}

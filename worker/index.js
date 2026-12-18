@@ -19,6 +19,7 @@ function meaning() {
   return {
     embed: async (texts) => (await env.AI.run(MODEL, { text: texts })).data,
     upsert: async (items) => { await env.VEC.upsert(items.map((i) => ({ id: i.id, values: i.values }))); },
+    remove: async (ids) => { await env.VEC.deleteByIds(ids); },
     query: async (v, k) => ((await env.VEC.query(v, { topK: k })).matches || []).map((m) => ({ id: m.id, score: m.score })),
   };
 }
