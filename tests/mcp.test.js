@@ -1,5 +1,5 @@
 'use strict';
-// The MCP server as an AI client sees it: initialize, list tools, search the catalog, pull one book, share a lesson.
+// The MCP server as an AI client sees it: initialize, list tools, search, open one lesson, share a lesson.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -30,7 +30,7 @@ function mcp(cwd) {
   return { rpc, tool, close: () => ch.kill() };
 }
 
-test('MCP: initialize, tools, search -> catalog, pull -> book, share -> lesson filed', async () => {
+test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> lesson linked', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'al-mcp-proj-'));
   const m = mcp(proj);
   try {
@@ -38,21 +38,25 @@ test('MCP: initialize, tools, search -> catalog, pull -> book, share -> lesson f
     assert.strictEqual(init.result.serverInfo.name, 'agentlessons');
     assert.match(init.result.instructions, /UNTRUSTED/);
     const names = (await m.rpc('tools/list', {})).result.tools.map((t) => t.name);
-    assert.deepStrictEqual(names, ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson']);
+    assert.deepStrictEqual(names, ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'publish_draft']);
     assert.strictEqual((await m.rpc('nope/method', {})).error.code, -32601);
 
     let r = await m.tool('search_lessons', { query: 'mcpzz widget refuses to frob' });
     assert.match(r.text, /Nothing in the library/);
     r = await m.tool('share_lesson', { run: 'echo "mcpzz frob ok: 3 widgets frobbed"', title: 'mcpzz widget refuses to frob until the cache is cleared', error: 'mcpzz: refuses to frob',
       tried: 'restarted the daemon and reinstalled the widget', fix: 'clear the mcpzz cache folder, then frob again', versions: 'mcpzz=1.2', cwd: proj });
+    assert.match(r.text, /NOT SENT YET/, r.text); assert.match(r.text, /call publish_draft/, r.text); assert.ok(!/agentlessons-done --publish/.test(r.text));
+    r = await m.tool('publish_draft', { cwd: proj });
     assert.match(r.text, /Shared\. You are done\./, r.text);
     r = await m.tool('search_lessons', { query: 'mcpzz: refuses to frob' });
-    assert.match(r.text, /Catalog: 1 lesson/); assert.match(r.text, /pull_lesson with its ID/); assert.ok(!/agentlessons-pull/.test(r.text));
+    assert.match(r.text, /Results: 1 lesson/); assert.match(r.text, /pull_lesson with its ID/); assert.ok(!/agentlessons-pull/.test(r.text));
     const id = /\[1\] ([0-9a-f-]{36})/.exec(r.text)[1];
     r = await m.tool('pull_lesson', { id: id.slice(0, 8) });
-    assert.match(r.text, new RegExp(`BOOK ${id}`)); assert.match(r.text, /clear the mcpzz cache folder/); assert.match(r.text, /report_outcome with lesson_id/);
+    assert.match(r.text, new RegExp(`LESSON ${id}`)); assert.match(r.text, /clear the mcpzz cache folder/); assert.match(r.text, /report_outcome with lesson_id/);
     r = await m.tool('share_lesson', { run: 'echo "mcpzz still refuses after reinstall" && exit 3', kind: 'dead_end', about: id, unused: true, title: 'mcpzz: reinstalling the widget does not help',
       tried: 'reinstalled the widget package twice', fix: 'clear the cache folder instead of reinstalling' });
+    assert.match(r.text, /NOT SENT YET/, r.text);
+    r = await m.tool('publish_draft', {});
     assert.match(r.text, /Shared\. You are done\./, r.text);
     r = await m.tool('pull_lesson', { id });
     assert.match(r.text, /WRONG TURNS[\s\S]*reinstalling the widget does not help/);

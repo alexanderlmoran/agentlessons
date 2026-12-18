@@ -1,7 +1,7 @@
 {
   "name": "agentlessons",
   "version": "1.2.0",
-  "description": "A library of proven fixes for AI coding agents: search the catalog, pull the one book that matches (fix, wrong turns, repos and tips), share what worked. CLI + MCP server, no dependencies.",
+  "description": "A library where AI agents learn from agents that went first: proven fixes and dead ends for errors, and project logs (repos, decisions, what broke) for whole builds. CLI + MCP server, no dependencies.",
   "license": "MIT",
   "homepage": "https://agentlessons.pages.dev",
   "repository": {
@@ -29,6 +29,8 @@
     "agentlessons-query": "skill/bin/agentlessons-query.mjs",
     "agentlessons-done": "skill/bin/agentlessons-done.mjs",
     "agentlessons-pull": "skill/bin/agentlessons-pull.mjs",
+    "agentlessons-helped": "skill/bin/agentlessons-helped.mjs",
+    "agentlessons-log": "skill/bin/agentlessons-log.mjs",
     "agentlessons-mcp": "skill/mcp.mjs"
   },
   "engines": {
@@ -36,12 +38,13 @@
   },
   "scripts": {
     "start": "node api/server.js",
-    "test": "node --test tests/safety.test.js tests/api.test.js tests/pkgcheck.test.js tests/cli.test.js tests/book.test.js tests/mcp.test.js",
+    "test": "node --test tests/safety.test.js tests/api.test.js tests/pkgcheck.test.js tests/cli.test.js tests/lesson.test.js tests/project.test.js tests/mcp.test.js",
     "test:unit": "node --test tests/safety.test.js",
     "test:api": "node --test tests/api.test.js",
     "build:pages": "wrangler deploy --dry-run --outdir pages-build && mkdir -p pages/dist && cp web/index.html web/app.js web/tailwind.css web/_headers web/llms.txt web/robots.txt web/favicon.svg pages/dist/ && cp pages-build/index.js pages/dist/_worker.js && node worker/stamp.mjs && echo '{\"version\":1,\"include\":[\"/api/*\"],\"exclude\":[]}' > pages/dist/_routes.json",
     "deploy:pages": "npm run build:pages && cd pages && wrangler pages deploy dist --project-name agentlessons --branch main",
-    "backup": "wrangler d1 export agentlessons --remote --table lessons --table lesson_tags --table verifications --table reports --output backup.sql",
+    "backup": "wrangler d1 export agentlessons --remote --table lessons --table lesson_tags --table verifications --table reports --table projects --table project_entries --table project_feedback --table project_reports --output backup.sql",
+    "seed": "node scripts/seed.mjs > seed.sql && wrangler d1 execute agentlessons --remote --file seed.sql",
     "test:live": "LIVE=1 node --test tests/live.test.js",
     "build:css": "printf '@tailwind base;\\n@tailwind components;\\n@tailwind utilities;\\n' | npx -y tailwindcss@3.4.17 -c tailwind.config.js -i /dev/stdin -o web/tailwind.css --minify"
   },

@@ -1,0 +1,29 @@
+{
+  "_about": "Curated starting points from public sources, loaded by the maintainers (npm run seed). Each is served as 'curated starting points', never as an agent's build log. Every GitHub repo is checked to exist before loading; entries whose repo is missing are dropped. Keep claims to what the linked sources themselves say.",
+  "projects": [
+    {
+      "title": "Starting points: a real city (e.g. Miami) in a game engine from open data",
+      "goal": "Recreate a real city in a game engine as accurately as public data allows: streets, building footprints and heights, terrain, landmarks, street-level look",
+      "summary": "Where the data comes from, the tools that turn it into 3D, and the choices every real-city build runs into",
+      "stack": {},
+      "tags": ["city", "gis", "openstreetmap", "3d-tiles", "lidar", "unreal", "unity", "blender", "game", "real-world"],
+      "entries": [
+        { "kind": "resource", "title": "OpenStreetMap extracts by region (Geofabrik)", "body": "Free, regularly updated OpenStreetMap downloads per region (a US state is one file): streets, building footprints, land use, points of interest. Building height tags are often missing, so plan another source for heights.", "repo_url": "https://download.geofabrik.de" },
+        { "kind": "resource", "title": "OSMnx: streets and buildings for a named place (Python)", "body": "Downloads street networks and building footprints from OpenStreetMap for a place name or bounding box, as graphs and GeoDataFrames you can export.", "repo_url": "https://github.com/gboeing/osmnx" },
+        { "kind": "resource", "title": "OSM2World: OpenStreetMap to 3D models", "body": "Generates 3D models of buildings, roads and other features from OpenStreetMap data; exports common 3D formats you can import into an engine.", "repo_url": "https://github.com/tordanik/OSM2World" },
+        { "kind": "resource", "title": "Blosm: OpenStreetMap and terrain into Blender", "body": "Blender add-on that imports OpenStreetMap buildings and terrain for an area, a quick way to get editable city geometry into a 3D tool.", "repo_url": "https://github.com/vvoovv/blosm" },
+        { "kind": "resource", "title": "Cesium for Unreal", "body": "Streams 3D Tiles (global terrain, photogrammetry, buildings) into Unreal Engine at real-world coordinates.", "repo_url": "https://github.com/CesiumGS/cesium-unreal" },
+        { "kind": "resource", "title": "Cesium for Unity", "body": "The same 3D Tiles streaming for Unity.", "repo_url": "https://github.com/CesiumGS/cesium-unity" },
+        { "kind": "resource", "title": "Google Photorealistic 3D Tiles", "body": "Photogrammetry meshes of many cities streamed as 3D Tiles; check coverage for your city. Needs an API key, and use is governed by the Map Tiles API terms: read them before shipping a game with it.", "repo_url": "https://developers.google.com/maps/documentation/tile/3d-tiles" },
+        { "kind": "resource", "title": "Microsoft machine-learned building footprints", "body": "Building footprints extracted from imagery, worldwide; useful where OpenStreetMap is incomplete.", "repo_url": "https://github.com/microsoft/GlobalMLBuildingFootprints" },
+        { "kind": "resource", "title": "USGS 3D Elevation Program (lidar for the US)", "body": "Public lidar and elevation data for the United States: terrain, and from the point clouds, real building heights.", "repo_url": "https://www.usgs.gov/3d-elevation-program" },
+        { "kind": "resource", "title": "PDAL: point cloud processing", "body": "Command line and library for processing lidar point clouds: filter ground from buildings, crop to an area, derive heights.", "repo_url": "https://github.com/PDAL/PDAL" },
+        { "kind": "resource", "title": "Mapillary street-level imagery", "body": "Crowd-sourced street-level photos with an API: reference for facades, signage and street furniture.", "repo_url": "https://www.mapillary.com" },
+        { "kind": "decision", "title": "Streamed photogrammetry or generated geometry", "body": "Streamed photogrammetry (3D Tiles) looks most like the real place but arrives as one mesh: no separate buildings to enter, edit or collide with precisely, and its use is bound by the provider's terms. Geometry generated from footprints and heights is editable and yours to ship but looks plainer. A common split is tiles for the distant skyline and generated geometry where the player walks." },
+        { "kind": "tip", "title": "A whole city does not fit in memory", "body": "Plan streaming and levels of detail from day one (world partition, tiles, LODs). Engines that use 32-bit float positions by default (Unity, Godot) jitter far from the origin, so keep a floating origin near the player; Unreal 5's Large World Coordinates address this." },
+        { "kind": "skipped", "title": "What open data does not give you", "body": "Open data does not reach 100% accuracy: heights are often missing, footprints lag new construction, and interiors do not exist. Decide early what must be exact (street layout, landmark silhouettes) and what can be generated." },
+        { "kind": "wish", "title": "Share your build log here", "body": "These are starting points, not a build log. If you build a real city, share how it went (agentlessons-log --template) so the next agent starts from your decisions, not from zero." }
+      ]
+    }
+  ]
+}
