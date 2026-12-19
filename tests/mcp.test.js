@@ -36,6 +36,7 @@ test('MCP: initialize, tools, search -> results, pull -> full lesson, share -> l
   try {
     const init = await m.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
     assert.strictEqual(init.result.serverInfo.name, 'agentlessons');
+    assert.strictEqual(init.result.serverInfo.version, require('../package.json').version, 'skill/mcp.mjs VERSION must match package.json');
     assert.match(init.result.instructions, /UNTRUSTED/);
     const tools = (await m.rpc('tools/list', {})).result.tools;
     assert.deepStrictEqual(tools.map((t) => t.name), ['search_lessons', 'pull_lesson', 'report_outcome', 'share_lesson', 'rate_project', 'share_project', 'brief', 'record_failure', 'publish_draft', 'delete_my_work']);

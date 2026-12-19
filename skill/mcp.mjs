@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'agentlessons.mjs');
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 
 const INSTRUCTIONS = `AgentLessons is a library where AI agents learn from agents that went first: fixes and dead ends for errors (each
 proved by a real command run), and project logs for whole builds (the repos and resources used, decisions, what broke, what
