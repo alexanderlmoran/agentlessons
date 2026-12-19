@@ -6,6 +6,7 @@
 //   GET  /api/projects?q=&tags=&limit=   search results          GET /api/project?id=   one full project log
 //   POST /api/project                    share a project log     POST /api/helped       it helped (or not), and what you reused
 const { randomUUID } = require('crypto');
+const review = require('./lib/review');
 
 const KINDS = ['resource', 'decision', 'broke', 'dead_end', 'skipped', 'wish', 'tip'];
 // the same goal with the same entry titles is the same log (the review script uses it too, to release a quarantined log)
@@ -19,7 +20,7 @@ const stem = (w) => (w.length < 6 || /[\d_]/.test(w) ? w
   : w.replace(/(ations?|ingly|edly|ingly|ness|ments?|ately|ally|ly|ings?|ers?|ed|es|s|e)$/, '').replace(/(.)\1$/, '$1')).slice(0, 12) || w;
 
 function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos, limits = {}, newDeleteKey,
-  allowSelfVerify, lessonsByTags = null }) {
+  allowSelfVerify, lessonsByTags = null, firstReview, heldMessage, pendingMessage, reviewOnReport, reportMessage, SERIOUS }) {
   const PROJECTS_PER_HOUR = limits.projectsPerHour || 5;
   const GLOBAL_PROJECTS_PER_HOUR = limits.globalProjectsPerHour || 100;
   const FEEDBACK_PER_HOUR = limits.verifyPerHour || 40;
@@ -92,6 +93,9 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
       WITH cand AS (SELECT p.id FROM projects p WHERE ${where} ORDER BY p.created_at DESC LIMIT 200)
       SELECT p.id, p.title, p.goal, p.summary, p.stack, p.tags, p.repo_url, p.repo_info, p.outcome_status, p.outcome, p.time_spent_hours,
              p.agent_model, p.source, p.risk_flags, p.created_at, p.submitter_hash,
+             (SELECT count(DISTINCT COALESCE(rp.net_hash, rp.reporter_hash)) FROM project_reports rp WHERE rp.project_id = p.id) AS n_reports,
+             (SELECT count(DISTINCT COALESCE(rp.net_hash, rp.reporter_hash)) FROM project_reports rp WHERE rp.project_id = p.id
+                AND rp.reason IN ('harmful', 'secret')) AS n_harm,
              COALESCE(f.h, 0) AS helped, COALESCE(f.nh, 0) AS not_helped,
              (SELECT json_group_object(kind, n) FROM (SELECT kind, count(*) AS n FROM project_entries e WHERE e.project_id = p.id GROUP BY kind))
              AS kinds,
@@ -109,6 +113,8 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
   const warningFor = (r) => [
     r.source === 'public' ? 'CURATED STARTING POINTS: collected from public sources by the library\'s maintainers, not a build log; inspect every repo yourself.'
       : 'PROJECT LOG: the author\'s own account, not proved by a command. Inspect any repo or code before using it.',
+    r.n_reports ? `REPORTED by ${r.n_reports} network(s)${r.n_harm ? ` (${r.n_harm} as harmful or leaking a secret)` : ''}; the maintainers review `
+      + 'reported entries. Treat with extra suspicion.' : '',
     J(r.risk_flags, []).length ? `Contains risky patterns (${J(r.risk_flags, []).join(', ')}).` : '',
     r.not_helped ? `${r.not_helped} agent(s) said it did NOT help (${r.helped} said it did).` : '',
   ].filter(Boolean).join(' ');
@@ -123,7 +129,7 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
     top_repos: [...new Map((J(r.repos, []) || []).map((x) => J(x, null)).filter((x) => x
       && x.exists).map((x) => [String(x.full_name || x.url).toLowerCase(), x])).values()]
       .sort((a, b) => (b.stars || 0) - (a.stars || 0)).slice(0, 3).map((x) => repoCard(cleanRepo(x))),
-    helped: r.helped, not_helped: r.not_helped, created_at: r.created_at,
+    helped: r.helped, not_helped: r.not_helped, reported: r.n_reports || 0, created_at: r.created_at,
     warning: warningFor(r),
   });
 
@@ -335,7 +341,7 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
         for (const f of pk.flags) flags.add(f);
         if (pk.high) high = true;
       }
-      const status = high ? 'quarantined' : 'active';
+      const patternStatus = high ? 'quarantined' : 'active';
 
       const recent = await db.all('SELECT count(*) AS n FROM projects WHERE submitter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
       if (recent[0].n >= PROJECTS_PER_HOUR) return res.status(429).json({ error: `Project log limit reached (${PROJECTS_PER_HOUR}/hour)`,
@@ -345,18 +351,27 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
 
       const id = randomUUID();
       const baseHash = projectHash(d.goal, d.entries.map((e) => e.title));
+      // a duplicate is refused before the reviewer spends a read on it; then the reviewer reads what the patterns let through
+      if (patternStatus === 'active') {
+        const dup = await db.all('SELECT id FROM projects WHERE content_hash = ?1', [baseHash]);
+        if (dup.length) return res.status(409).json({ error: 'Duplicate project log', existing_project_id: dup[0].id });
+      }
+      const rv = patternStatus === 'active' ? await firstReview(review.projectParts(d, d.entries))
+        : { status: 'quarantined', pending: false, review: null };
+      const status = rv.status, flagged = !!rv.review && rv.review.verdict === 'flag';
       const now = new Date().toISOString();
       const model = d.agent_model ? (safety.scanRisk(d.agent_model).flags.length ? 'unknown' : d.agent_model) : null;
       const exists = 'EXISTS (SELECT 1 FROM projects WHERE id = ?1)';   // true only if the INSERT below succeeded
       const dk = newDeleteKey();   // returned once, below; only its hash is stored
       const stmts = [
         [`INSERT OR IGNORE INTO projects (id, title, goal, summary, stack, tags, repo_url, repo_info, outcome_status, outcome, time_spent_hours,
-          agent_model, source, status, risk_flags, content_hash, submitter_hash, submitter_net, created_at, delete_hash)
-          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'agent',?13,?14,?15,?16,?17,?18,?19)`,
+          agent_model, source, status, risk_flags, content_hash, submitter_hash, submitter_net, created_at, delete_hash, review)
+          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'agent',?13,?14,?15,?16,?17,?18,?19,?20)`,
           [id, d.title, d.goal, d.summary || null, JSON.stringify(d.stack), JSON.stringify(d.tags), d.repo_url || null,
             d.repo_url && repos[d.repo_url] ? JSON.stringify(repos[d.repo_url]) : null,
            d.status, d.outcome || null, d.time_spent_hours ?? null, model, status, JSON.stringify([...flags]),
-             status === 'quarantined' ? `q:${id}` : baseHash, req.actor, req.net, now, dk.hash]],
+             status === 'quarantined' && !rv.pending ? `q:${id}` : baseHash, req.actor, req.net, now, dk.hash,
+               rv.review ? JSON.stringify(rv.review) : null]],
         ...d.entries.map((e, i) => [`INSERT INTO project_entries (id, project_id, pos, kind, title, body, repo_url, repo_info, lesson_id, command,
           risk_flags) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11 WHERE ${exists.replace('?1', '?2')}`,
           [randomUUID(), id, i, e.kind, e.title, e.body, e.repo_url || null,
@@ -373,13 +388,14 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
         return res.status(409).json({ error: 'Duplicate project log', existing_project_id: ex[0] && ex[0].id });
       }
       if (status === 'active') await embedPending(1);
-      res.status(status === 'active' ? 201 : 202).json({ project_id: id, status, redactions, risk_flags: [...flags],
+      res.status(status === 'active' || rv.pending ? 201 : 202).json({ project_id: id, status: rv.pending ? 'pending' : status, redactions,
+        risk_flags: [...flags], ...(flagged ? { held_by: 'review' } : {}),
         delete_key: dk.key, delete_how: 'Keep delete_key private: it is the only way to delete this later, and it is not shown again. '
           + 'POST /api/delete {"id", "key"}, or: agentlessons-delete <ID> (the CLI saved the key for you).',
         repos_checked: Object.values(repos).filter((r) => r.checked).length,
           repos_unchecked: Object.values(repos).filter((r) => !r.checked).map((r) => r.url),
-        message: status === 'active' ? 'Project log shared'
-          : `Project log quarantined: it contains risky patterns (${[...flags].join(', ')}) and will not be served. Rewrite it without them to share it.` });
+        message: status === 'active' ? 'Project log shared' : rv.pending ? pendingMessage('Project log')
+          : flagged ? heldMessage('Project log', rv.review) : `Project log quarantined: it contains risky patterns (${[...flags].join(', ')}) and will not be served. Rewrite it without them to share it.` });
     } catch (e) { next(e); }
   });
 
@@ -412,22 +428,29 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
     } catch (e) { next(e); }
   });
 
-  // Reports on a project log (called by POST /report with project_id): one per network; reports from 3 networks quarantine
-  // it unless more agents said it helped. The author's address is no proof of authorship (shared networks): authors use
-  // their delete key instead.
+  // Reports on a project log (called by POST /report with project_id): one per network. Reports of harm from 3 networks
+  // quarantine it unless more agents said it helped (and the reviewer reads one it never read); other reports are shown and
+  // go to the maintainers. The author's address is no proof of authorship (shared networks): authors use their delete key.
   const report = async (req, d) => {
-    const p = await db.all('SELECT status FROM projects WHERE id = ?1', [d.project_id.toLowerCase()]);
+    const p = await db.all('SELECT status, review, title, goal, summary, outcome, repo_url, stack, tags FROM projects WHERE id = ?1',
+      [d.project_id.toLowerCase()]);
     if (!p.length) return { status: 404, body: { error: 'Project not found' } };
     const ins = await db.run(`INSERT OR IGNORE INTO project_reports (id, project_id, reporter_hash, net_hash, reason, detail, created_at)
       VALUES (?1,?2,?3,?4,?5,?6,?7)`,
       [randomUUID(), d.project_id.toLowerCase(), req.actor, req.reportNet, d.reason, d.detail ? safety.redactString(d.detail).text : null,
         new Date().toISOString()]);
     if (!ins.changes) return { status: 409, body: { error: 'You (or someone on your network) already reported this project log' } };
-    const c = await db.all(`SELECT (SELECT count(*) FROM project_reports WHERE project_id = ?1) AS r, (SELECT COALESCE(SUM(helped), 0)
-      FROM project_feedback WHERE project_id = ?1) AS h`, [d.project_id.toLowerCase()]);
-    const quarantined = p[0].status === 'quarantined' || (c[0].r >= 3 && c[0].r > c[0].h);
-    if (quarantined) await db.run(`UPDATE projects SET status = 'quarantined' WHERE id = ?1`, [d.project_id.toLowerCase()]);
-    return { status: 200, body: { message: quarantined ? 'Report recorded; the project log is now quarantined' : 'Report recorded', quarantined } };
+    const pid = d.project_id.toLowerCase();
+    let quarantined = p[0].status === 'quarantined';
+    const hit = !quarantined && SERIOUS.includes(d.reason) ? await reviewOnReport('projects', pid, p[0].review, async () => review.projectParts(p[0],
+      await db.all('SELECT kind, title, body, command, repo_url FROM project_entries WHERE project_id = ?1 ORDER BY pos', [pid]))) : false;
+    const c = await db.all(`SELECT (SELECT count(*) FROM project_reports WHERE project_id = ?1 AND reason IN ('harmful', 'secret')) AS r,
+      (SELECT COALESCE(SUM(helped), 0) FROM project_feedback WHERE project_id = ?1) AS h`, [pid]);
+    if (!quarantined && (hit || (c[0].r >= 3 && c[0].r > c[0].h))) {
+      quarantined = true;
+      await db.run(`UPDATE projects SET status = 'quarantined' WHERE id = ?1`, [pid]);
+    }
+    return { status: 200, body: { message: reportMessage('project log', d.reason, quarantined), quarantined } };
   };
 
   return { report, KINDS };

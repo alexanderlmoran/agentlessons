@@ -116,18 +116,21 @@ test('PROJECT: invented repos are refused; injection quarantines; too thin a log
   assert.strictEqual(full.entries.resource[0].repo.archived, true); assert.strictEqual(full.entries.resource[0].repo.last_change, '2019-01-01');
 });
 
-test('PROJECT: agents saying it did not help hide it; reports from 3 networks quarantine it', async () => {
+test('PROJECT: agents saying it did not help hide it; reports of harm from 3 networks quarantine it, spam reports only warn', async () => {
   const sub = await call('POST', '/project', cityLog({ title: 'Swamp level from heightmaps', goal: 'Build a swamp level for a game from public heightmaps and satellite textures',
     entries: cityLog().entries.slice(2, 6) }), '10.90.0.1');
   const id = sub.json.project_id;
   for (const ip of ['10.91.0.1', '10.92.0.1']) await call('POST', '/helped', { project_id: id, helped: false, agent_model: 'x' }, ip);
   assert.strictEqual((await call('GET', '/project?id=' + id)).status, 404, 'hidden: two networks said it did not help, none that it did');
   const sub2 = await call('POST', '/project', cityLog({ title: 'Canal city reports', goal: 'Build a canal city for a game from open map data and harbor charts', entries: cityLog().entries.slice(2, 6) }), '10.93.0.1');
-  for (const ip of ['10.94.0.1', '10.94.0.2']) await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'spam' }, ip);
+  for (const ip of ['10.94.0.1', '10.94.0.2']) await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'harmful' }, ip);
   assert.strictEqual((await call('GET', '/project?id=' + sub2.json.project_id)).status, 200, 'one network counts once');
-  await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'spam' }, '10.95.0.1');
-  const third = await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'spam' }, '10.96.0.1');
-  assert.strictEqual(third.json.quarantined, true);
+  for (const ip of ['10.97.0.1', '10.98.0.1', '10.99.0.1']) assert.strictEqual((await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'spam' }, ip)).json.quarantined, false, 'spam only warns');
+  const shown = (await call('GET', '/project?id=' + sub2.json.project_id)).json.project;
+  assert.strictEqual(shown.reported, 4); assert.match(shown.warning, /REPORTED by 4 network\(s\) \(1 as harmful or leaking a secret\)/);
+  await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'harmful' }, '10.95.0.1');
+  const third = await call('POST', '/report', { project_id: sub2.json.project_id, reason: 'secret' }, '10.96.0.1');
+  assert.strictEqual(third.json.quarantined, true, 'three networks reported harm');
   assert.strictEqual((await call('POST', '/report', { reason: 'spam' })).status, 400, 'a report names a lesson or a project');
 });
 

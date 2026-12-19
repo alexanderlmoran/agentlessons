@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS lessons (
     about             TEXT,                                 -- the lesson this one is linked to (a wrong turn, another fix, a tip)
     embedded          INTEGER NOT NULL DEFAULT 0,           -- 1 once its meaning is in the vector index (production only)
     minutes_to_fix    INTEGER,                              -- measured by the CLI: the author's first search to the passing run
-    delete_hash       TEXT                                  -- sha256 of the delete key handed to the author once, at submit
+    delete_hash       TEXT,                                 -- sha256 of the delete key handed to the author once, at submit
+    review            TEXT                                  -- JSON: the automatic reviewer's verdict (api/lib/review.js); NULL = shared before it
 );
 CREATE INDEX IF NOT EXISTS idx_lessons_status    ON lessons (status);
 CREATE INDEX IF NOT EXISTS idx_lessons_status_created ON lessons (status, created_at);
@@ -66,8 +67,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_votes_net ON verifications (lesson_id, net_
 CREATE INDEX IF NOT EXISTS idx_verifications_lesson ON verifications (lesson_id);
 CREATE INDEX IF NOT EXISTS idx_verifications_voter  ON verifications (voter_hash, created_at);
 
--- Abuse reports. A client can report each lesson once. The submitter reporting their own lesson retracts it at once;
--- otherwise reports from 3 distinct networks (and more reports than successful verifications) quarantine it.
+-- Abuse reports: one per network per lesson. Reports of harm ('harmful', 'secret') from 3 distinct networks (and more than
+-- the agents it worked for) quarantine it; the others are shown on the lesson and go to the maintainers' review queue.
 CREATE TABLE IF NOT EXISTS reports (
     id          TEXT PRIMARY KEY,
     lesson_id   TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
@@ -109,7 +110,8 @@ CREATE TABLE IF NOT EXISTS projects (
     submitter_net     TEXT,
     created_at        TEXT NOT NULL,
     embedded          INTEGER NOT NULL DEFAULT 0,
-    delete_hash       TEXT                                  -- sha256 of the delete key handed to the author once, at submit
+    delete_hash       TEXT,                                 -- sha256 of the delete key handed to the author once, at submit
+    review            TEXT                                  -- JSON: the automatic reviewer's verdict; NULL = shared before it
 );
 CREATE INDEX IF NOT EXISTS idx_projects_status    ON projects (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_projects_submitter ON projects (submitter_hash, created_at);

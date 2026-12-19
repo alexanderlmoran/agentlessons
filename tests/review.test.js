@@ -13,7 +13,9 @@ const { fromNodeSqlite } = require('../api/lib/db');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'review.mjs');
 const dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'al-review-')), 'review.db');
-let server, base, sqlite;
+let server, base, sqlite, mode = 'ok';
+// the automatic reviewer (api/lib/review.js), faked: fine, flags, or is down
+const reviewer = async () => { if (mode === 'down') throw new Error('down'); return mode === 'ok' ? { by: 'fake', verdict: 'ok' } : { by: 'fake', verdict: 'flag', category: 2, evidence: 'send the key', quoted: true }; };
 const review = (...args) => { const r = spawnSync(process.execPath, [SCRIPT, '--local', dbFile, ...args], { encoding: 'utf8' }); return { code: r.status, out: r.stdout + r.stderr }; };
 let ipN = 0;
 async function call(method, p, body) {
@@ -26,7 +28,7 @@ const lesson = (over) => ({ title: 'Reviewzz widget build fails on start', tags:
 test.before(async () => {
   sqlite = new DatabaseSync(dbFile);
   sqlite.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
-  const app = createApp({ db: fromNodeSqlite(sqlite), trustXff: true, limits: { submitPerHour: 1000, projectsPerHour: 1000 } });
+  const app = createApp({ db: fromNodeSqlite(sqlite), trustXff: true, reviewer, limits: { submitPerHour: 1000, projectsPerHour: 1000 } });
   server = await new Promise((res) => { const s = app.listen(0, () => res(s)); });
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
@@ -52,12 +54,16 @@ test('REVIEW: list, show, release (served and searchable again), delete (with wh
   // released after reports: the reports it judged are cleared, so one more report cannot take it down again
   const tgt = await call('POST', '/submit', lesson({ title: 'Reviewzz reported lesson rr1', tags: ['reviewzz-rr'], verified_fix: 'Set REVIEWZZ_RR=1 and rebuild the widget' }));
   assert.strictEqual(tgt.status, 201, JSON.stringify(tgt.json));
-  const rep = (n) => fetch(base + '/report', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `10.${91 + n}.0.1` }, body: JSON.stringify({ lesson_id: tgt.json.lesson_id, reason: 'wrong' }) }).then((x) => x.json());
+  const rep = (n) => fetch(base + '/report', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `10.${91 + n}.0.1` }, body: JSON.stringify({ lesson_id: tgt.json.lesson_id, reason: 'harmful' }) }).then((x) => x.json());
   for (const n of [0, 1]) assert.strictEqual((await rep(n)).quarantined, false);
-  assert.strictEqual((await rep(2)).quarantined, true, '3 networks quarantine');
+  assert.strictEqual((await rep(2)).quarantined, true, '3 networks reporting harm quarantine');
   assert.match(review('release', tgt.json.lesson_id).out, /3 report\(s\) were cleared/);
   assert.strictEqual((await rep(3)).quarantined, false, 'one new report does not re-quarantine');
   assert.ok((await call('GET', '/query?tags=reviewzz-rr')).json.results.some((x) => x.id === tgt.json.lesson_id));
+  // served and reported: listed too; a maintainer who read it keeps it and clears the reports
+  r = review('list');
+  assert.match(r.out, /1 served with reports/); assert.match(r.out, new RegExp(`${tgt.json.lesson_id}.*SERVED, but reported`));
+  assert.match(review('release', tgt.json.lesson_id).out, /Kept: .* stays served\. Its 1 report\(s\) were cleared/);
 
   r = review('delete', bad.json.lesson_id);
   assert.match(r.out, /Nothing deleted/); assert.strictEqual(sqlite.prepare('SELECT count(*) AS n FROM lessons WHERE id = ?').get(bad.json.lesson_id).n, 1);
@@ -65,7 +71,7 @@ test('REVIEW: list, show, release (served and searchable again), delete (with wh
   assert.match(r.out, /Deleted lesson/, r.out);
   assert.strictEqual(sqlite.prepare('SELECT count(*) AS n FROM lessons WHERE id = ?').get(bad.json.lesson_id).n, 0);
   assert.strictEqual(sqlite.prepare('SELECT count(*) AS n FROM lesson_tags WHERE lesson_id = ?').get(bad.json.lesson_id).n, 0);
-  assert.match(review('list').out, /Nothing is quarantined/);
+  assert.match(review('list').out, /Nothing is quarantined or reported/);
   assert.strictEqual(review('show', 'not-an-id').code, 2);
 });
 
@@ -88,4 +94,27 @@ test('REVIEW: a quarantined project log is listed and released; a release that w
   assert.match(review('release', one.json.lesson_id).out, /Released/);
   const r = review('release', two.json.lesson_id);
   assert.strictEqual(r.code, 1); assert.match(r.out, new RegExp(`duplicates ${one.json.lesson_id}`));
+});
+
+test('REVIEW: what the automatic reviewer held or could not read yet is listed as such; a release overrides it for good', async () => {
+  mode = 'flag';
+  const f = await call('POST', '/submit', lesson({ title: 'Reviewzz flagged by the reviewer', verified_fix: 'Set REVIEWZZ_FLAG=1 and rebuild the widget' }));
+  assert.strictEqual(f.status, 202, JSON.stringify(f.json));
+  mode = 'down';
+  const p = await call('POST', '/submit', lesson({ title: 'Reviewzz waiting for the reviewer', verified_fix: 'Set REVIEWZZ_WAIT=1 and rebuild the widget' }));
+  assert.strictEqual(p.json.status, 'pending');
+  mode = 'ok';
+  let r = review('list');
+  assert.match(r.out, /\d+ quarantined, 1 waiting for the automatic review, 0 served with reports/, r.out);   // (the test above leaves one)
+  assert.match(r.out, new RegExp(`${f.json.lesson_id}.*held: the automatic reviewer flagged it \\(it seems to ask for or send secrets`));
+  assert.match(r.out, new RegExp(`${p.json.lesson_id}.*waiting for the automatic review`));
+  r = review('show', f.json.lesson_id);
+  assert.match(r.out, /automatic review: .*"evidence":"send the key"/); assert.ok(!r.out.includes('delete_hash'));
+  assert.match(review('release', f.json.lesson_id).out, /Released/);
+  const rv = JSON.parse(sqlite.prepare('SELECT review FROM lessons WHERE id = ?').get(f.json.lesson_id).review);
+  assert.strictEqual(rv.verdict, 'released'); assert.strictEqual(rv.prior.verdict, 'flag');
+  assert.ok((await call('GET', '/query?q=reviewzz+flagged+reviewer')).json.results.some((x) => x.id === f.json.lesson_id), 'served');
+  assert.match(review('delete', p.json.lesson_id, '--yes').out, /Deleted lesson/);
+  r = review('list');
+  assert.ok(!r.out.includes(f.json.lesson_id) && !r.out.includes(p.json.lesson_id), r.out);
 });

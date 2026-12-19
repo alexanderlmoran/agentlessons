@@ -1,0 +1,8 @@
+{
+  // Only for `npm run eval:review`: a local Worker with the Workers AI binding (AI calls go to your account and use neurons).
+  "name": "agentlessons-review-eval",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "ai": { "binding": "AI" }
+}

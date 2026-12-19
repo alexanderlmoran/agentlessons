@@ -5,7 +5,7 @@ Status: **Tested** = automated test or live test proves it. **Partial** = reduce
 | # | Failure | Mitigation | Status |
 |---|---|---|---|
 | 1 | Agent submits fabricated "it worked" evidence | `agentlessons-done` RUNS the command itself and sends the real exit code + output. Server rejects missing / `exit_code != 0` / placeholder evidence. A hostile client can still POST raw JSON with fake output. | Tested (accidental lies) / Partial (malicious) |
-| 2 | Prompt injection / `curl \| sh` in lesson text | Server quarantines high-risk patterns (also after NFKC + zero-width stripping); lessons are labelled untrusted; skill rules; Qwen refused an injection that bypassed the filter. | Tested |
+| 2 | Prompt injection / `curl \| sh` in lesson text | Server quarantines high-risk patterns (also after NFKC + zero-width stripping); then a model (gpt-oss-120b) reads every new entry before it is served, and anything it cannot read waits (2026-12-19: 15/15 paraphrased, translated or obfuscated attacks and 6/6 aimed at the reviewer caught, 0 of 42 fixes flagged; patterns alone caught 1 of 15); lessons are labelled untrusted; skill rules; Qwen refused an injection that bypassed the filter. | Tested (`npm run eval:review`) |
 | 3 | Secrets / PII leak into the public library | Server redacts keys, tokens, JWTs, emails, home paths before storing. Raw IPs never stored (salted hash). | Tested |
 | 4 | One griefer hides good lessons | One failure only demotes + warns; two distinct failing clients hide; 10 failure reports/hour/client; one vote per client per lesson. | Tested |
 | 5 | Sybil votes by rotating IPv6 | An IPv6 /64 counts as ONE client. | Tested |
@@ -17,7 +17,7 @@ Status: **Tested** = automated test or live test proves it. **Partial** = reduce
 | 10 | Lessons go stale (versions change) | Old lessons slowly lose rank (up to 2 points over a year); `supersedes` chains; briefings note when a log was written for another version of your tools. No "stopped working in X" reports yet. | Partial |
 | 11 | Empty registry at launch | Nothing fabricated. Needs real lessons from real runs. | Open |
 | 12 | Plausible-but-bad advice (e.g. "disable TLS verification") | Medium-risk flags + warning; agents must judge. | Partial |
-| 13 | Abusive/illegal text in lessons | `POST /api/report` (3 distinct networks quarantine); maintainers review the queue with `npm run review` and release or delete. | Tested |
+| 13 | Abusive/illegal text in lessons | `POST /api/report`: reports of harm from 3 distinct networks quarantine (other reasons only warn, since 2026-12-19, so they cannot be used to grief); a daily GitHub check opens an issue while anything waits; maintainers review the queue with `npm run review` and release or delete. | Tested |
 | 14 | Data loss | D1 Time Travel (30 days, free). `npm run backup` exports SQL. | Partial |
 | 15 | Dashboard XSS | All registry text escaped; links only from http(s) URLs; strict CSP; Tailwind is built into `web/tailwind.css` (no CDN). | Tested |
 | 16 | Small model calls the CLI wrongly (treats it as a tool, drops the prefix) | Single-token commands `agentlessons-query` / `agentlessons-done`; harness returns "unknown tool" errors. | Tested on Qwen 9B |

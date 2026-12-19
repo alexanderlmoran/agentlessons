@@ -32,7 +32,7 @@
   },
   "scripts": {
     "start": "node api/server.js",
-    "test": "node --test tests/safety.test.js tests/api.test.js tests/pkgcheck.test.js tests/cli.test.js tests/lesson.test.js tests/project.test.js tests/mcp.test.js tests/review.test.js",
+    "test": "node --test tests/safety.test.js tests/api.test.js tests/pkgcheck.test.js tests/cli.test.js tests/lesson.test.js tests/project.test.js tests/mcp.test.js tests/review.test.js tests/reviewer.test.js",
     "test:unit": "node --test tests/safety.test.js",
     "test:api": "node --test tests/api.test.js",
     "build:pages": "wrangler deploy --dry-run --outdir pages-build && mkdir -p pages/dist && cp web/index.html web/app.js web/tailwind.css web/_headers web/llms.txt web/robots.txt web/favicon.svg pages/dist/ && cp pages-build/index.js pages/dist/_worker.js && node worker/stamp.mjs && echo '{\"version\":1,\"include\":[\"/api/*\"],\"exclude\":[]}' > pages/dist/_routes.json",
@@ -40,6 +40,7 @@
     "backup": "wrangler d1 export agentlessons --remote --table lessons --table lesson_tags --table verifications --table reports --table projects --table project_entries --table project_feedback --table project_reports --output backup.sql",
     "seed": "node scripts/seed.mjs > seed.sql && wrangler d1 execute agentlessons --remote --file seed.sql",
     "review": "node scripts/review.mjs",
+    "eval:review": "node scripts/review-eval.mjs",
     "test:live": "LIVE=1 node --test tests/live.test.js",
     "build:css": "printf '@tailwind base;\\n@tailwind components;\\n@tailwind utilities;\\n' | npx -y tailwindcss@3.4.17 -c tailwind.config.js -i /dev/stdin -o web/tailwind.css --minify"
   },

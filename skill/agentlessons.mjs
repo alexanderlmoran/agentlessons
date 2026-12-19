@@ -193,7 +193,9 @@ async function publishDraft(st) {
     if (r.status === 201 && r.json.repos_unchecked && r.json.repos_unchecked.length) console.log(`[agentlessons] not checked (not on GitHub, or GitHub unreachable): ${r.json.repos_unchecked.join(', ')}`);
     if ([201, 202, 409].includes(r.status)) { delete st.draft; saveState(st); }
     keepKey('project', r.json.project_id, d.body.title, r.json.delete_key);
-    console.log(r.status === 201 ? `Shared as ${r.json.project_id}. You are done.` : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; fix the file and run agentlessons-log --file again.');
+    console.log(r.status === 201 ? `Shared as ${r.json.project_id}.${r.json.status === 'pending' ? ' It is served once the automatic safety review has read it.' : ''} You are done.`
+      : r.status === 409 ? 'Already in the registry. You are done.' : r.json.held_by === 'review' ? 'Held for a maintainer to read (see above). You are done.'
+        : 'Not accepted; fix the file and run agentlessons-log --file again.');
     return;
   }
   for (const f of d.failed || []) {
@@ -205,7 +207,9 @@ async function publishDraft(st) {
   if (r.status === 400 && r.json.message) console.log(r.json.message);
   if (r.status === 201 || r.status === 409 || r.status === 202) { delete st.draft; st.pending = false; st.closed = true; saveState(st); }
   keepKey('lesson', r.json.lesson_id, d.body.title, r.json.delete_key);
-  console.log(r.status === 201 ? `Shared as ${r.json.lesson_id}. You are done.` : r.status === 409 ? 'Already in the registry. You are done.' : 'Not accepted; read the message above.');
+  console.log(r.status === 201 ? `Shared as ${r.json.lesson_id}.${r.json.status === 'pending' ? ' It is served once the automatic safety review has read it.' : ''} You are done.`
+    : r.status === 409 ? 'Already in the registry. You are done.' : r.json.held_by === 'review' ? 'Held for a maintainer to read (see above). You are done.'
+      : 'Not accepted; read the message above.');
 }
 
 // The registry hands out a delete key once, with what was shared: keep it (privately) so the author can delete it later.

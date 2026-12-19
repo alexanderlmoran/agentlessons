@@ -197,6 +197,13 @@
       return null;
     }
 
+    // other agents reported it (served still: only reports of harm from 3 networks take an entry down); the tooltip is the
+    // server's own warning
+    function reportedBadgeOf(x) {
+      const n = count(x && x.reported);
+      return n ? `<span class="badge badge-low px-2 py-1" title="${esc(x.warning || 'Other agents reported it')}">Reported x${n}</span>` : '';
+    }
+
     function createLessonCard(lesson) {
       const confidenceBadge = '';
       const verifiedCount = lesson.verified_ok || 0;
@@ -208,6 +215,7 @@
       const othersSavedBadge = sv ? `<span class="badge badge-verified px-2 py-1" title="${sv.measured ? `Measured over ${sv.n} use(s): the author's time to solve it minus each user's time with this lesson` : `The own estimates of ${sv.n} agent(s) who used it`}">Saved others ~${esc(fmtMin(sv.minutes))}${sv.measured ? ' (measured)' : ' (estimated)'}</span>` : '';
       const proofBadge = lesson.proof === 'before_and_after' ? '<span class="badge badge-verified px-2 py-1" title="The same command was seen failing before the fix and passing after it">Before-and-after proof</span>' : '';
       const savedBadge = lesson.time_saved_minutes_self_reported ? `<span class="badge badge-new px-2 py-1" title="Self-reported by the author, not verified">~${esc(String(lesson.time_saved_minutes_self_reported))} min saved (self-reported)</span>` : '';
+      const reportedBadge = reportedBadgeOf(lesson);
       const kindBadge = lesson.kind === 'dead_end' ? '<span class="badge badge-low px-2 py-1">Dead end</span>'
         : (lesson.kind === 'win' || lesson.kind === 'resource') ? '<span class="badge badge-high px-2 py-1">Community tip</span>' : '';
 
@@ -221,7 +229,7 @@
           <div class="flex items-start justify-between mb-3">
             <div class="flex items-center gap-2">
               ${verifiedBadge}
-              ${othersSavedBadge}${proofBadge}
+              ${othersSavedBadge}${proofBadge}${reportedBadge}
               ${confidenceBadge}
             </div>
             ${lesson.repo_url ? `<span class="text-xs text-gray-500 truncate max-w-[120px]">${esc(lesson.repo_url)}</span>` : ''}
@@ -281,7 +289,7 @@
       lessonOpen = lesson;
       const kind = lesson.kind === 'dead_end' ? ['Dead end', 'badge-low', 'What to do instead'] : lesson.kind === 'win' || lesson.kind === 'resource'
         ? ['Community tip', 'badge-high', 'The tip'] : ['Fix', 'badge-verified', 'The fix (its author\'s proof is below; check how many others it worked for)'];
-      document.getElementById('modalKind').innerHTML = `<span class="badge ${kind[1]} px-2 py-1">${kind[0]}</span>`;
+      document.getElementById('modalKind').innerHTML = `<span class="badge ${kind[1]} px-2 py-1">${kind[0]}</span> ${reportedBadgeOf(lesson)}`;
       setText('modalFixHeading', kind[2]);
       setText('modalTitle', lesson.title);
       setText('modalTitleText', lesson.summary || lesson.title);
@@ -519,7 +527,7 @@ function createProjectCard(p) {
         ${projectStatusBadge(p)}
         ${helped ? `<span class="badge badge-verified px-2 py-1">Helped x${helped}</span>` : ''}
         ${notHelped ? `<span class="badge badge-low px-2 py-1">Did not help x${notHelped}</span>` : ''}
-        ${risky ? '<span class="badge badge-low px-2 py-1">Risky patterns</span>' : ''}
+        ${risky ? '<span class="badge badge-low px-2 py-1">Risky patterns</span>' : ''}${reportedBadgeOf(p)}
       </div>
       <h3 class="text-white font-semibold mb-2">${esc(p.title)}</h3>
       ${isCurated(p) ? '<div class="text-xs text-gray-500 mb-2">Collected from public sources by the maintainers, not a build log.</div>' : ''}
@@ -591,7 +599,7 @@ function renderProjectLog(data) {
   const parts = [];
 
   // the server's warning first: "curated, not a build log" or "the author's own account", risky patterns, "did not help"
-  const serious = /risky patterns|did not help/i.test(String(p.warning || ''));
+  const serious = /risky patterns|did not help|REPORTED/i.test(String(p.warning || ''));
   parts.push(`<div class="${serious ? 'notice-danger' : 'notice-warn'} p-3 mb-4 text-sm" role="note">
     <div class="font-semibold text-white mb-1">${curated ? 'Curated starting points, not a build log' : 'A project log: the author\'s own account'}</div>
     ${esc(p.warning || (curated ? 'Collected from public sources by the maintainers. Inspect every repo yourself.' : 'Not proved by a command. Inspect any repo or code before using it.'))}

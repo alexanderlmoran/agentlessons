@@ -5,11 +5,12 @@ import dbModule from '../api/lib/db.js';
 import miniModule from '../api/lib/mini.js';
 import pkgModule from '../api/lib/pkgcheck.js';
 import repoModule from '../api/lib/repocheck.js';
+import reviewModule from '../api/lib/review.js';
 
 // Replaced at build time (worker/stamp.mjs) by an id unique to the deploy: cached answers are keyed by it, so an answer
 // the previous code gave is never served after a deploy (it was, for about 30 s, 2026-12-17).
 const BUILD = '__AGENTLESSONS_BUILD__';
-let handle;
+let app, handle, lastSweep = 0;
 
 // Meaning search, when the AI and VEC bindings exist (free tiers: Workers AI 10k neurons/day, Vectorize 30M queried
 // dimensions/month; past them calls fail and the keyword search carries on alone).
@@ -37,8 +38,16 @@ export default {
   async fetch(request, e, ctx) {
     // Without a secret salt, IP hashes could be brute-forced (IPv4 space is tiny): refuse to run.
     if (!env.AGENTLESSONS_SALT) return new Response(JSON.stringify({ error: 'Server misconfigured: AGENTLESSONS_SALT is not set' }), { status: 503, headers: { 'content-type': 'application/json' } });
-    if (!handle) handle = miniModule.fetchHandler(appModule.createApp({ db: dbModule.fromD1(() => env.DB), salt: env.AGENTLESSONS_SALT, powBits: 18, netDedup: true, build: BUILD, semantic: meaning(), checkPackages: (t) => pkgModule.scanPackages(t),
-      checkRepos: (urls) => repoModule.checkRepos(urls, globalThis.fetch, env.GITHUB_TOKEN || null) }));   // GITHUB_TOKEN (optional secret): a higher GitHub API limit
+    if (!handle) {
+      app = appModule.createApp({ db: dbModule.fromD1(() => env.DB), salt: env.AGENTLESSONS_SALT, powBits: 18, netDedup: true, build: BUILD, semantic: meaning(), checkPackages: (t) => pkgModule.scanPackages(t),
+        checkRepos: (urls) => repoModule.checkRepos(urls, globalThis.fetch, env.GITHUB_TOKEN || null),   // GITHUB_TOKEN (optional secret): a higher GitHub API limit
+        // every new entry is read by a model before it is served (api/lib/review.js); no AI binding = pattern checks only
+        reviewer: env.AI ? reviewModule.makeReviewer((model, input) => env.AI.run(model, input)) : null });
+      handle = miniModule.fetchHandler(app);
+    }
+    // entries the reviewer could not read when they came in (free quota used up, an outage) are read in the background,
+    // at most once a minute per instance: a couple of D1 reads when nothing waits
+    if (Date.now() - lastSweep > 60_000) { lastSweep = Date.now(); ctx.waitUntil(app.reviewPending().catch((err) => console.error('sweep:', err && err.message))); }
 
     // Reads are cached at the edge for 30s so repeated identical queries cost no D1 reads (free tier: 5M reads/day).
     const url = new URL(request.url);

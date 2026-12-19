@@ -271,7 +271,7 @@ test('malformed / oversized bodies are rejected cleanly; SQL-ish input is inert'
   assert.strictEqual((await db.all('SELECT count(*) AS n FROM lessons'))[0].n > 0, true);
 });
 
-test('REPORT: 3 strangers quarantine only if reports beat successes; one report each; the author\'s address is no retraction', async () => {
+test('REPORT: reports of harm from 3 strangers quarantine (only if they beat successes); "wrong"/"spam" only warn; one report each; the author\'s address is no retraction', async () => {
   const sub = await call('POST', '/submit', good({ title: 'Report target rpt1', tags: ['rpt'] }), '172.40.0.1');
   assert.strictEqual((await call('POST', '/report', { lesson_id: sub.json.lesson_id, reason: 'spam' }, '172.40.0.2')).json.quarantined, false);
   assert.strictEqual((await call('POST', '/report', { lesson_id: sub.json.lesson_id, reason: 'spam' }, '172.40.0.2')).status, 409);
@@ -279,16 +279,29 @@ test('REPORT: 3 strangers quarantine only if reports beat successes; one report 
   assert.strictEqual((await call('POST', '/report', { lesson_id: sub.json.lesson_id, reason: 'spam' }, '172.40.0.9')).status, 409, 'same /24 counts once');
   await call('POST', '/report', { lesson_id: sub.json.lesson_id, reason: 'harmful' }, '172.41.0.3');
   const third = await call('POST', '/report', { lesson_id: sub.json.lesson_id, reason: 'harmful', detail: 'runs rm' }, '172.42.0.4');
-  assert.strictEqual(third.json.quarantined, true);
+  assert.strictEqual(third.json.quarantined, false, 'three networks, but only two said harmful');
+  const shown = (await call('GET', '/query?tags=rpt')).json.results.find((r) => r.id === sub.json.lesson_id);
+  assert.strictEqual(shown.reported, 3); assert.match(shown.warning, /REPORTED by 3 network\(s\) \(2 as harmful or leaking a secret\)/);
+  const fourth = await call('POST', '/report', { lesson_id: sub.json.lesson_id, reason: 'secret' }, '172.46.0.5');
+  assert.strictEqual(fourth.json.quarantined, true, 'three networks reported harm');
   assert.ok(!(await call('GET', '/query?tags=rpt')).json.results.length, 'quarantined lessons are not served');
   const mine = await call('POST', '/submit', good({ title: 'Retract me rpt2', tags: ['rpt2'] }), '172.40.1.1');
   // agents share addresses (NAT, cloud runners): a report from the author's address is one report, not a retraction
   assert.strictEqual((await call('POST', '/report', { lesson_id: mine.json.lesson_id, reason: 'wrong' }, '172.40.1.1')).json.quarantined, false, 'no retraction by address');
   assert.ok((await call('GET', '/query?tags=rpt2')).json.results.some((r) => r.id === mine.json.lesson_id), 'still served');
-  // a lesson with real successes is not removed by 3 reports
+  // griefing: "wrong", "spam" and "other" from any number of networks never take a lesson down; they say so, and point to /verify
+  const grief = await call('POST', '/submit', good({ title: 'Griefed lesson rpt4', tags: ['rpt4'] }), '172.40.3.1');
+  let last;
+  for (const [ip, reason] of [['172.47.0.1', 'wrong'], ['172.48.0.1', 'spam'], ['172.49.0.1', 'other'], ['172.50.0.1', 'wrong']]) {
+    last = await call('POST', '/report', { lesson_id: grief.json.lesson_id, reason }, ip);
+    assert.strictEqual(last.json.quarantined, false, reason);
+  }
+  assert.match(last.json.message, /Only reports of harm or a leaked secret can take it down/); assert.match(last.json.message, /\/api\/verify/);
+  assert.ok((await call('GET', '/query?tags=rpt4')).json.results.some((r) => r.id === grief.json.lesson_id && r.reported === 4), 'still served, marked');
+  // a lesson with real successes is not removed by 3 reports of harm
   const good1 = await call('POST', '/submit', good({ title: 'Well verified rpt3', tags: ['rpt3'] }), '172.40.2.1');
   for (const ip of ['172.40.2.2', '172.40.2.3', '172.40.2.4', '172.40.2.5']) await call('POST', '/verify', { lesson_id: good1.json.lesson_id, success: true, agent_model: 'v' }, ip);
-  for (const ip of ['172.43.3.1', '172.44.3.2', '172.45.3.3']) await call('POST', '/report', { lesson_id: good1.json.lesson_id, reason: 'wrong' }, ip);
+  for (const ip of ['172.43.3.1', '172.44.3.2', '172.45.3.3']) await call('POST', '/report', { lesson_id: good1.json.lesson_id, reason: 'harmful' }, ip);
   assert.ok((await call('GET', '/query?tags=rpt3')).json.results.some((r) => r.id === good1.json.lesson_id));
 });
 

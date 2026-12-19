@@ -8,6 +8,13 @@ similar (repos checked to exist, decisions, what broke, dead ends, what was skip
 fits, and says so with `agentlessons-helped`. **Shipped 2026-12-18**: merged into `main`, live, and on npm.
 
 ## State
+- Round 4 (2026-12-19): a second reader. Every new lesson and project log the patterns pass is read by gpt-oss-120b
+  (Workers AI, `api/lib/review.js`) before it is served; flagged ones are held for the maintainer, and when the reviewer
+  cannot run they wait ("pending") and the Worker reads them in the background. Reports: only `harmful`/`secret` can take
+  an entry down; the others are shown on it. `npm run review` lists held, pending and reported entries; a daily GitHub
+  Action opens an issue while anything waits. Migration `2026-12-19-review.sql` adds `review` to lessons and projects
+  (apply before deploying). `npm run eval:review` measures the reviewer (15/15 + 6/6 attacks, 0/10 fixes flagged).
+  Ship order: backup (taken 2026-12-19: `backup-2026-12-19.sql`, local), the migration, then `npm run deploy:pages`.
 - Round 3 (2026-12-18): authors can delete their own work. Sharing returns a delete key once (only its SHA-256 is
   stored); `POST /api/delete`, `agentlessons-delete`, MCP `delete_my_work`, and "Delete (author only)" on the web page.
   Migration `2026-12-18-delete-keys.sql` adds `delete_hash` to lessons and projects. The web page: the header uses the

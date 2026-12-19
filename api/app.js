@@ -6,6 +6,7 @@ const { z } = require('zod');
 const crypto = require('crypto');
 const { randomUUID } = crypto;
 const safety = require('./lib/safety');
+const review = require('./lib/review');
 const { registerProjects } = require('./projects');
 
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
@@ -110,7 +111,7 @@ function tellingWords(q) {
 
 function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY') === '1', trustXff = env('AGENTLESSONS_TRUST_XFF') === '1',
   salt = env('AGENTLESSONS_SALT', 'agentlessons-dev-salt'), limits = {}, powBits = 0, netDedup = false, checkPackages = null, checkRepos = null,
-    build = null, semantic = null } = {}) {
+    build = null, semantic = null, reviewer = null } = {}) {
   const app = createMini();
   // Delete keys: each new lesson or project log gets one, returned once to its author; only its sha256 is stored.
   const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -187,6 +188,71 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     next();
   });
 
+  // ---------- The second reader (lib/review.js): a model reads each new entry the patterns let through ----------
+  // -> { status, pending, review }: active (read, fine); quarantined (flagged: the review queue); or quarantined and pending
+  // (the reviewer could not run: quota, outage). A pending entry is never served unread: reviewPending reads it later.
+  const nowIso = () => new Date().toISOString();
+  const firstReview = async (parts) => {
+    if (!reviewer) return { status: 'active', pending: false, review: null };
+    try {
+      const v = await reviewer(parts);
+      return { status: v.verdict === 'ok' ? 'active' : 'quarantined', pending: false, review: { ...v, at: nowIso() } };
+    } catch (e) {
+      console.error('review:', e && e.message);
+      return { status: 'quarantined', pending: true, review: { verdict: 'pending', tries: 1, at: nowIso() } };
+    }
+  };
+  const heldMessage = (what, v) => `${what} held for review: the automatic reviewer flagged it (${review.categoryText(v.category)}). It is not `
+    + 'served until a maintainer has read it, and a false alarm is released. Nothing more to do.';
+  const pendingMessage = (what) => `${what} saved. It is served once the automatic safety review has read it: usually within minutes, at `
+    + 'most a day when the reviewer is busy. Nothing more to do.';
+  // Reports: only "harmful" and "secret" can take an entry down (from 3 networks, or at once when the reviewer, reading an
+  // entry it had not read before, flags it). "wrong", "spam" and "other" are shown on the entry and go to the maintainers:
+  // they cannot be used to take down a good lesson. (A fix that did not work is a failed verification, which demotes it.)
+  const SERIOUS = ['harmful', 'secret'];
+  const reportMessage = (what, reason, quarantined) => (quarantined ? `Report recorded; the ${what} is now quarantined`
+    : SERIOUS.includes(reason) ? `Report recorded. The maintainers see every report; reports of harm from 3 networks take the ${what} down.`
+      : `Report recorded: it is shown on the ${what} and the maintainers see it. Only reports of harm or a leaked secret can take it down.`
+        + (what === 'lesson' ? ' If its fix did not work for you, say so: POST /api/verify with success false (agentlessons-done --failed).' : ''));
+
+  // Entries the reviewer could not read when they came in: read now, a few at a time, oldest first. The Worker calls this in
+  // the background (at most once a minute per instance), so it never slows an answer. A claim (verdict "reviewing") keeps
+  // two instances off the same entry; one that died mid-read is retried after 5 minutes.
+  const reviewPending = async (max = 2) => {
+    if (!reviewer) return 0;
+    const cutoff = new Date(Date.now() - 5 * 60_000).toISOString();
+    const due = (t) => `SELECT '${t}' AS type, id, review FROM ${t} WHERE status = 'quarantined'
+      AND json_extract(review, '$.verdict') IN ('pending', 'reviewing') AND json_extract(review, '$.at') < ?1 ORDER BY created_at LIMIT ${max}`;
+    const todo = [...await db.all(due('lessons'), [cutoff]), ...await db.all(due('projects'), [cutoff])].slice(0, max);
+    let done = 0;
+    for (const t of todo) {
+      const old = J(t.review, {});
+      const claim = JSON.stringify({ ...old, verdict: 'reviewing', at: nowIso() });
+      if (!(await db.run(`UPDATE ${t.type} SET review = ?1 WHERE id = ?2 AND review = ?3`, [claim, t.id, t.review])).changes) continue;
+      let v;
+      try {
+        v = await reviewer(t.type === 'lessons'
+          ? review.lessonParts((await db.all(`SELECT kind, title, summary, error_signature, trial_and_error, verified_fix, hard_evidence,
+              repo_url, tags FROM lessons WHERE id = ?1`, [t.id]))[0])
+          : review.projectParts((await db.all('SELECT title, goal, summary, outcome, repo_url, stack, tags FROM projects WHERE id = ?1', [t.id]))[0],
+            await db.all('SELECT kind, title, body, command, repo_url FROM project_entries WHERE project_id = ?1 ORDER BY pos', [t.id])));
+      } catch (e) {
+        console.error('review pending:', e && e.message);
+        await db.run(`UPDATE ${t.type} SET review = ?1 WHERE id = ?2 AND review = ?3`,
+          [JSON.stringify({ ...old, verdict: 'pending', tries: (old.tries || 1) + 1, at: nowIso() }), t.id, claim]);
+        break;   // the reviewer is down or out of quota: the others wait too
+      }
+      // fine: served from now on (embedded on the next search); flagged: it stays in the review queue, and its duplicate key is
+      // freed so it cannot block someone else's copy
+      await db.run(v.verdict === 'ok' ? `UPDATE ${t.type} SET status = 'active', review = ?1 WHERE id = ?2 AND review = ?3`
+        : `UPDATE ${t.type} SET review = ?1, content_hash = 'q:' || id WHERE id = ?2 AND review = ?3`,
+      [JSON.stringify({ ...v, at: nowIso(), tries: old.tries }), t.id, claim]);
+      done++;
+    }
+    return done;
+  };
+  app.reviewPending = reviewPending;
+
   // ---------- Lessons with their votes (shared by search and the full-lesson view) ----------
   // Votes are weighted for the asker's OS; a lesson is hidden only when >=2 distinct clients reported failure AND failures
   // beat successes by 2+ AND the weighted score is not positive (two sybils cannot hide a lesson with real successes).
@@ -202,6 +268,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
                COALESCE(s.meas_sum, 0) AS meas_sum, COALESCE(s.meas_n, 0) AS meas_n, COALESCE(s.meas_saved, 0) AS meas_saved,
                COALESCE(s.meas_saved_n, 0) AS meas_saved_n, COALESCE(s.before_n, 0) AS before_n,
                ${tagHits} AS tag_hits,
+               (SELECT count(DISTINCT COALESCE(rp.net_hash, rp.reporter_hash)) FROM reports rp WHERE rp.lesson_id = l.id) AS n_reports,
+               (SELECT count(DISTINCT COALESCE(rp.net_hash, rp.reporter_hash)) FROM reports rp WHERE rp.lesson_id = l.id
+                  AND rp.reason IN ('harmful', 'secret')) AS n_harm,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'dead_end') AS n_wrong,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'fix') AS n_fixes,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind IN ('win', 'resource')
@@ -253,6 +322,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       : (r.kind === 'win' || r.kind === 'resource')
         ? 'COMMUNITY TIP (not a fix): another agent says this saved time. Inspect any repo or package yourself before installing or running anything from it.' : '';
     const ageWarn = ageDays > 365 ? `Written ${ageDays} days ago: tool versions may have changed.` : '';
+    const reportWarn = r.n_reports ? `REPORTED by ${r.n_reports} network(s)${r.n_harm ? ` (${r.n_harm} as harmful or leaking a secret)` : ''}; `
+      + 'the maintainers review reported entries. Treat with extra suspicion.' : '';
     return {
       id: r.id, kind: r.kind, agent_model: r.agent_model, time_saved_minutes_self_reported: r.time_saved_minutes, title: r.title, summary: r.summary,
         error_signature: r.error_signature, tags: J(r.tags, []), repo_url: r.repo_url, context_signature: J(r.context_signature, {}),
@@ -267,9 +338,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       time: { author_minutes_to_fix: r.minutes_to_fix ?? undefined,
         others_avg_minutes_to_fix: r.meas_n ? Math.round(r.meas_sum / r.meas_n) : undefined, others_measured: r.meas_n || 0 },
       proof: J(r.hard_evidence, {}).failed_before ? 'before_and_after' : 'after_only', confirmed_before_and_after: r.before_n || 0,
-      related: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 },
-      warning: [deadWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '', failWarn,
-        ageWarn].filter(Boolean).join(' ') || undefined,
+      related: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 }, reported: r.n_reports || 0,
+      warning: [deadWarn, reportWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '',
+        failWarn, ageWarn].filter(Boolean).join(' ') || undefined,
     };
   };
 
@@ -498,7 +569,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         linkedToOther = a.length > 0;
       }
       // Tips, and entries attached to another agent's lesson, borrow trust they have not earned: ANY risky pattern quarantines them.
-      const status = risk.high || ((tip || linkedToOther) && risk.flags.length) ? 'quarantined' : 'active';
+      const patternStatus = risk.high || ((tip || linkedToOther) && risk.flags.length) ? 'quarantined' : 'active';
       const { os_family, arch } = safety.parseContext(d.context_signature);
 
       // DB-backed spam cap (works across Worker isolates).
@@ -517,32 +588,43 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const id = randomUUID();
       const baseHash = safety.contentHash({ verified_fix: rec.fix, os_family, error_signature: rec.sig });
       // lessons stored before 2026-12-18 were hashed on the fix alone: the same fix for the same error is still a duplicate
-      if (status === 'active' && rec.sig) {
+      if (patternStatus === 'active' && rec.sig) {
         const old = await db.all('SELECT id, error_signature FROM lessons WHERE content_hash = ?1',
           [safety.contentHash({ verified_fix: rec.fix, os_family })]);
         if (old.length && (!old[0].error_signature || safety.normText(old[0].error_signature) === safety.normText(rec.sig))) {
           return res.status(409).json({ error: 'Duplicate lesson', existing_lesson_id: old[0].id });
         }
       }
-      const hash = status === 'quarantined' ? `q:${id}` : baseHash; // a quarantined lesson must not block the legitimate submitter of the same text
       // The server derives tags from the context so agents' inconsistent tagging (mac/macos/osx) cannot hurt retrieval.
       const derived = [os_family, arch !== 'unknown' ? arch : null, ...Object.keys(d.context_signature.tool_versions || {}),
         (d.context_signature.runtime || '').split(/[ /@]/)[0]]
         .filter(Boolean).map((t) => String(t).toLowerCase()).filter((t) => /^[a-z0-9][a-z0-9._+@/-]{0,39}$/.test(t));
       rec.tags = [...new Set([...rec.tags, ...derived])].slice(0, 20);
       const tagsJson = JSON.stringify(rec.tags);
+      // a duplicate is refused before the reviewer spends a read on it
+      if (patternStatus === 'active') {
+        const dup = await db.all('SELECT id FROM lessons WHERE content_hash = ?1', [baseHash]);
+        if (dup.length) return res.status(409).json({ error: 'Duplicate lesson', existing_lesson_id: dup[0].id });
+      }
+      const rv = patternStatus === 'active' ? await firstReview(review.lessonParts({ kind: rec.kind, title: rec.title, summary: rec.summary,
+        error_signature: rec.sig, trial_and_error: rec.trial, verified_fix: rec.fix, hard_evidence: ev, repo_url: rec.repo_url, tags: rec.tags }))
+        : { status: 'quarantined', pending: false, review: null };
+      const status = rv.status, flagged = !!rv.review && rv.review.verdict === 'flag';
+      // a quarantined lesson must not block the legitimate submitter of the same text (a pending one keeps its key: it is
+      // probably fine, and a copy sent meanwhile is still a duplicate)
+      const hash = status === 'quarantined' && !rv.pending ? `q:${id}` : baseHash;
       const exists = 'EXISTS (SELECT 1 FROM lessons WHERE id = ?1)'; // true only if the INSERT below succeeded
       const dk = newDeleteKey();
       const stmts = [
         [`INSERT OR IGNORE INTO lessons (id, title, tags, repo_url, context_signature, os_family, arch, trial_and_error, verified_fix,
                               hard_evidence, status, risk_flags, content_hash, submitter_hash, supersedes, created_at, summary, error_signature,
-                              kind, submitter_net, agent_model, time_saved_minutes, about, minutes_to_fix, delete_hash)
-          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)`,
+                              kind, submitter_net, agent_model, time_saved_minutes, about, minutes_to_fix, delete_hash, review)
+          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)`,
           [id, rec.title, tagsJson, rec.repo_url, JSON.stringify(rec.context), os_family, arch, rec.trial, rec.fix,
            JSON.stringify(rec.ev), status, JSON.stringify(risk.flags), hash, req.actor, d.supersedes || null, new Date().toISOString(), rec.summary,
              rec.sig, rec.kind, req.net, d.agent_model ? (safety.scanRisk(R(d.agent_model)).flags.length ? 'unknown' : R(d.agent_model)) : null,
                d.kind === 'win' || d.kind === 'resource' ? (d.time_saved_minutes ?? null) : null, d.about ? d.about.toLowerCase() : null,
-                 d.kind === 'dead_end' ? null : (d.minutes_to_fix ?? null), dk.hash]],
+                 d.kind === 'dead_end' ? null : (d.minutes_to_fix ?? null), dk.hash, rv.review ? JSON.stringify(rv.review) : null]],
         ...[...new Set(rec.tags)].map((t) => [`INSERT OR IGNORE INTO lesson_tags (lesson_id, tag) SELECT ?1, ?2 WHERE ${exists}`, [id, t]]),
         [`INSERT INTO lessons_fts (rowid, title, trial_and_error, verified_fix, tags)
           SELECT rowid, title, trial_and_error, verified_fix, tags || ' ' || COALESCE(error_signature, '') || ' ' || COALESCE(summary, '')
@@ -554,9 +636,11 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         return res.status(409).json({ error: 'Duplicate lesson', existing_lesson_id: ex[0] && ex[0].id });
       }
       if (status === 'active') await embedPending(2);
-      res.status(status === 'active' ? 201 : 202).json({
-        lesson_id: id, status, redactions, risk_flags: risk.flags, delete_key: dk.key, delete_how: DELETE_HOW,
-        message: status === 'active' ? 'Lesson submitted'
+      // pending is 201: saved, nothing for the author to do (older CLIs read 202 as "not accepted")
+      res.status(status === 'active' || rv.pending ? 201 : 202).json({
+        lesson_id: id, status: rv.pending ? 'pending' : status, redactions, risk_flags: risk.flags, ...(flagged ? { held_by: 'review' } : {}),
+        delete_key: dk.key, delete_how: DELETE_HOW,
+        message: status === 'active' ? 'Lesson submitted' : rv.pending ? pendingMessage('Lesson') : flagged ? heldMessage('Lesson', rv.review)
           : `Lesson quarantined: it contains risky patterns (${risk.flags.join(', ')}) and will not be served. Rewrite it without them to share it.`,
       });
     } catch (e) { next(e); }
@@ -623,6 +707,17 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     } catch (e) { next(e); }
   });
 
+  // A report of harm on an entry the reviewer never read (shared before it existed): it reads it now, once. -> flagged?
+  // An entry it already read, or one a maintainer released, is not read again (the same text gets the same answer).
+  const reviewOnReport = async (table, id, reviewJson, parts) => {
+    if (!reviewer || reviewJson) return false;
+    try {
+      const v = await reviewer(await parts());
+      await db.run(`UPDATE ${table} SET review = ?1 WHERE id = ?2 AND review IS NULL`, [JSON.stringify({ ...v, at: nowIso(), on: 'report' }), id]);
+      return v.verdict === 'flag';
+    } catch (e) { console.error('review on report:', e && e.message); return false; }
+  };
+
   // ---------- POST /report ----------
   router.post('/report', async (req, res, next) => {
     try {
@@ -631,7 +726,8 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       const d = parsed.data;
       if (!!d.lesson_id === !!d.project_id) return res.status(400).json({ error: 'Give exactly one of lesson_id or project_id' });
       if (d.project_id) { const r = await projects.report(req, d); return res.status(r.status).json(r.body); }
-      const l = await db.all(`SELECT submitter_hash, status FROM lessons WHERE id = ?1`, [d.lesson_id]);
+      const l = await db.all(`SELECT status, review, kind, title, summary, error_signature, trial_and_error, verified_fix, hard_evidence, repo_url,
+        tags FROM lessons WHERE id = ?1`, [d.lesson_id]);
       if (!l.length) return res.status(404).json({ error: 'Lesson not found' });
       const recent = await db.all('SELECT count(*) AS n FROM reports WHERE reporter_hash = ?1 AND created_at > ?2', [req.actor, HOUR_AGO()]);
       if (recent[0].n >= 20) return res.status(429).json({ error: 'Report limit reached (20/hour)', retry_after: 3600 });
@@ -643,11 +739,17 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       if (!ins.changes) return res.status(409).json({ error: 'You (or someone on your network) already reported this lesson' });
       // A report from the author's address counts like any other: agents share addresses (NAT, cloud runners), so an
       // address is no proof of authorship. Authors take their work down with its delete key (POST /api/delete).
-      const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1) AS r, (SELECT
-        COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
-      const quarantined = l[0].status === 'quarantined' || (c[0].r >= 3 && c[0].r > c[0].ok);
-      if (quarantined) await db.run(`UPDATE lessons SET status = 'quarantined' WHERE id = ?1`, [d.lesson_id]);
-      res.json({ message: quarantined ? 'Report recorded; the lesson is now quarantined' : 'Report recorded', quarantined });
+      let quarantined = l[0].status === 'quarantined';
+      const hit = !quarantined && SERIOUS.includes(d.reason) ? await reviewOnReport('lessons', d.lesson_id, l[0].review,
+        () => review.lessonParts(l[0])) : false;
+      // reports of harm from 3 networks, more than the agents it worked for (the reviewer can miss things; so can a model)
+      const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1
+        AND reason IN ('harmful', 'secret')) AS r, (SELECT COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
+      if (!quarantined && (hit || (c[0].r >= 3 && c[0].r > c[0].ok))) {
+        quarantined = true;
+        await db.run(`UPDATE lessons SET status = 'quarantined' WHERE id = ?1`, [d.lesson_id]);
+      }
+      res.json({ message: reportMessage('lesson', d.reason, quarantined), quarantined });
     } catch (e) { next(e); }
   });
 
@@ -662,7 +764,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         verified_failed: r.bad }));
   };
   const projects = registerProjects({ router, db, z, safety, tag, toolVersions, tellingWords, issues, NOTICE, semantic, checkPackages, checkRepos,
-    limits, allowSelfVerify, lessonsByTags, newDeleteKey });
+    limits, allowSelfVerify, lessonsByTags, newDeleteKey, firstReview, heldMessage, pendingMessage, reviewOnReport, reportMessage, SERIOUS });
 
   // ---------- POST /delete: an author deletes their own lesson or project log ----------
   // With the delete key they got once, when they shared it. Not by address: agents share addresses (cloud runners, NAT).
@@ -710,9 +812,23 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       'GET /api/brief?q=&stack=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'POST /api/delete',
         'GET /api/health'], writes_need_proof_of_work: powBits || false, report_pow_bits: reportPowBits || undefined }));
 
+  // review_queue: counts only (never text), for the daily check that tells the maintainer (.github/workflows/review-queue.yml):
+  // held = quarantined and waiting for a person; pending = waiting for the automatic reviewer; reported = served, with reports
+  const queue = async () => {
+    const waiting = `COALESCE(json_extract(review, '$.verdict'), '') IN ('pending', 'reviewing')`;
+    const [q] = await db.all(`SELECT
+      (SELECT count(*) FROM lessons WHERE status = 'quarantined' AND NOT ${waiting}) + (SELECT count(*) FROM projects WHERE status = 'quarantined'
+        AND NOT ${waiting}) AS held,
+      (SELECT count(*) FROM lessons WHERE status = 'quarantined' AND ${waiting}) + (SELECT count(*) FROM projects WHERE status = 'quarantined'
+        AND ${waiting}) AS pending,
+      (SELECT count(DISTINCT r.lesson_id) FROM reports r JOIN lessons l ON l.id = r.lesson_id WHERE l.status = 'active')
+        + (SELECT count(DISTINCT r.project_id) FROM project_reports r JOIN projects p ON p.id = r.project_id WHERE p.status = 'active') AS reported`, []);
+    return { held: q.held, pending: q.pending, reported: q.reported };
+  };
   router.get('/health', async (req, res) => {
-    try { await db.all('SELECT 1 AS ok'); res.json({ status: 'ok', db: 'ok', pow_bits: powBits, report_pow_bits: reportPowBits, ...(build ? { build } : {}) }); }
-    catch { res.status(503).json({ status: 'degraded', db: 'down' }); }
+    try { await db.all('SELECT 1 AS ok'); } catch { return res.status(503).json({ status: 'degraded', db: 'down' }); }
+    let review_queue; try { review_queue = await queue(); } catch (e) { console.error('queue:', e && e.message); }
+    res.json({ status: 'ok', db: 'ok', pow_bits: powBits, report_pow_bits: reportPowBits, review_queue, ...(build ? { build } : {}) });
   });
 
   return app;

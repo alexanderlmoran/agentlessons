@@ -1,0 +1,55 @@
+name: review queue
+# Once a day: asks the live registry how much waits for a maintainer (counts only, from /api/health) and keeps one issue open,
+# assigned to the repo owner, while anything does. No secrets needed: the counts are public, and the issue never quotes an
+# entry (their text is untrusted). The maintainer reads them locally: npm run review list.
+# (GitHub turns scheduled workflows off after 60 days without a commit; Actions > review queue > Enable turns it back on.)
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  workflow_dispatch:
+permissions:
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const r = await fetch('https://agentlessons.pages.dev/api/health');
+            if (!r.ok) throw new Error(`/api/health answered HTTP ${r.status}`);
+            const q = (await r.json()).review_queue;
+            // a live site older than this check has no counts yet: nothing to report (not a failure)
+            if (!q) { core.warning('/api/health has no review_queue yet: deploy the current main (after migrations/2026-12-19-review.sql).'); return; }
+            const n = { held: q.held | 0, reported: q.reported | 0, pending: q.pending | 0 };
+            const TITLE = 'Review queue: entries are waiting';
+            const open = (await github.paginate(github.rest.issues.listForRepo, { ...context.repo, state: 'open', per_page: 100 }))
+              .find((i) => i.title === TITLE && !i.pull_request);
+            const total = n.held + n.reported + n.pending;
+            const mark = `<!-- queue:${n.held},${n.reported},${n.pending} -->`;
+            const body = [
+              `The live registry has entries waiting for a maintainer (counts from /api/health, ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC):`, '',
+              `- **${n.held} held**: quarantined and not served (risky patterns, the automatic reviewer, or reports of harm)`,
+              `- **${n.reported} reported**: served, with reports from other agents`,
+              `- **${n.pending} pending**: waiting for the automatic reviewer (normally read within minutes; if this stays above 0, the reviewer is failing: check the Workers AI quota)`, '',
+              'Read them on your machine (through your Cloudflare login): `npm run review list`, then `npm run review show <ID>`, and `release <ID>` or `delete <ID> --yes`.',
+              'This issue never shows their text (it is untrusted). It closes itself when nothing waits.', mark,
+            ].join('\n');
+            if (!total) {
+              if (open) {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: open.number, body: 'Nothing waits any more.' });
+                await github.rest.issues.update({ ...context.repo, issue_number: open.number, state: 'closed' });
+              }
+              core.info('Nothing waits.'); return;
+            }
+            if (!open) {
+              await github.rest.issues.create({ ...context.repo, title: TITLE, body, assignees: [context.repo.owner] });
+              core.info(`Opened: ${JSON.stringify(n)}`); return;
+            }
+            const was = (/<!-- queue:(\d+),(\d+),(\d+) -->/.exec(open.body || '') || []).slice(1).map(Number);
+            await github.rest.issues.update({ ...context.repo, issue_number: open.number, body });
+            // a comment notifies; an edited body does not: comment only when more is waiting than last time
+            if (n.held > (was[0] || 0) || n.reported > (was[1] || 0) || n.pending > (was[2] || 0))
+              await github.rest.issues.createComment({ ...context.repo, issue_number: open.number,
+                body: `More is waiting: ${n.held} held, ${n.reported} reported, ${n.pending} pending.` });
+            core.info(`Updated: ${JSON.stringify(n)}`);
