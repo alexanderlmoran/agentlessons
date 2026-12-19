@@ -19,7 +19,7 @@ export function proofLine(ev) {
   if (!ev || !ev.command) return '';
   const fb = ev.failed_before;
   const before = fb ? `; BEFORE the fix the same command failed (exit ${fb.exit_code}${fb.error_seen === true ? ', with the reported error in its output' : fb.error_seen === false ? ', but the reported error was not in its output' : ''})` : '';
-  return `Proof: \`${cut(ev.command, 300)}\` exited ${ev.exit_code}${before}${ev.synthetic ? ' (a synthetic check of the fix: the original failure could not be re-run on demand)' : ''}`;
+  return `Proof (the author's run): \`${cut(ev.command, 300)}\` exited ${ev.exit_code}${before}${ev.synthetic ? ' (a synthetic check of the fix: the original failure could not be re-run on demand)' : ''}`;
 }
 
 const linkedLine = (b, partOf) => {
@@ -78,7 +78,7 @@ export function lessonView(j) {
   if (l.summary) out.push(`Summary: ${l.summary}`);
   if (l.error_signature) out.push(`Error: ${l.error_signature}`);
   const tv = l.context_signature && l.context_signature.tool_versions;
-  out.push(`OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  (written on ${l.os_family}/${l.arch}${tv ? '; ' + Object.entries(tv).map(([k, v]) => `${k} ${v}`).join(', ') : ''})  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed})`);
+  out.push(`OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  (written on ${l.os_family}/${l.arch}${tv ? '; ' + Object.entries(tv).map(([k, v]) => `${k} ${v}`).join(', ') : ''})  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed}${l.confirmed === false ? '; not yet confirmed by another agent: only its author says it works' : ''})`);
   const sv = savedLine(l.saved_others); if (sv) out.push(sv);
   const tl = timeLine(l.time); if (tl) out.push(tl);
   if (l.warning) out.push(`WARNING: ${l.warning}`);

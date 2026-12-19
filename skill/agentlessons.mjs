@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { loadState, saveState, loadKeys, saveKeys, keysPath } from './state.mjs';
 import { resultsList, lessonView, projectResults, projectView, briefView, PROJECT_TEMPLATE } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
+import { cleanDeep } from './clean.mjs';
 
 const API = (process.env.AGENTLESSONS_API || 'https://agentlessons.pages.dev/api').replace(/\/$/, '');
 const osFamily = { darwin: 'macos', linux: 'linux', win32: 'windows' }[os.platform()] || os.platform();
@@ -70,7 +71,8 @@ function request0(method, p, body, extra = {}) {
     const data = body ? JSON.stringify(body) : null;
     const req = lib.request(url, { method, family, headers: { 'content-type': 'application/json', ...extra, ...(data ? { 'content-length': Buffer.byteLength(data) } : {}) }, timeout: 20000 }, (res) => {
       let t = ''; res.on('data', (c) => (t += c));
-      res.on('end', () => { let j; try { j = JSON.parse(t); } catch { j = { error: t.slice(0, 200) }; } resolve({ status: res.statusCode, json: j }); });
+      // nothing the registry sends reaches the terminal (or a model) with hidden text or control codes in it
+      res.on('end', () => { let j; try { j = JSON.parse(t); } catch { j = { error: t.slice(0, 200) }; } resolve({ status: res.statusCode, json: cleanDeep(j) }); });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);

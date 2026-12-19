@@ -92,9 +92,12 @@ if (cmd === 'release') {
   const fts = type === 'lesson'
     ? `INSERT INTO lessons_fts (rowid, title, trial_and_error, verified_fix, tags) SELECT rowid, title, trial_and_error, verified_fix, tags || ' ' || COALESCE(error_signature, '') || ' ' || COALESCE(summary, '') FROM lessons l WHERE id = ${q(id)} AND NOT EXISTS (SELECT 1 FROM lessons_fts f WHERE f.rowid = l.rowid)`
     : `INSERT INTO projects_fts (rowid, title, goal, body, tags) SELECT p.rowid, p.title, p.goal, COALESCE(p.summary, '') || ' ' || p.stack || ' ' || COALESCE((SELECT group_concat(e.title || ' ' || e.body, ' ') FROM project_entries e WHERE e.project_id = p.id), ''), p.tags FROM projects p WHERE p.id = ${q(id)} AND NOT EXISTS (SELECT 1 FROM projects_fts f WHERE f.rowid = p.rowid)`;
-  sql(`UPDATE ${table} SET status = 'active', content_hash = ${q(hash)}, embedded = 0 WHERE id = ${q(id)} AND status = 'quarantined';\n${fts}`);
-  const n = Number((sql(type === 'lesson' ? `SELECT count(*) AS n FROM reports WHERE lesson_id = ${q(id)}` : `SELECT count(*) AS n FROM project_reports WHERE project_id = ${q(id)}`)[0] || {}).n || 0);
-  console.log(`Released: ${id} is served again (its risk flags still show as a warning).${n ? ` It has ${n} report(s): more reports can quarantine it again.` : ''}`);
+  // the reports a maintainer just judged a false alarm go with the release: kept, they would let ONE more report quarantine
+  // it again (three networks are needed), so a griefer could take it down again at once
+  const reports = type === 'lesson' ? `reports WHERE lesson_id = ${q(id)}` : `project_reports WHERE project_id = ${q(id)}`;
+  const n = Number((sql(`SELECT count(*) AS n FROM ${reports}`)[0] || {}).n || 0);
+  sql(`UPDATE ${table} SET status = 'active', content_hash = ${q(hash)}, embedded = 0 WHERE id = ${q(id)} AND status = 'quarantined';\n${fts};\nDELETE FROM ${reports}`);
+  console.log(`Released: ${id} is served again (its risk flags still show as a warning).${n ? ` Its ${n} report(s) were cleared: reports from 3 new networks are needed to quarantine it again.` : ''}`);
   process.exit(0);
 }
 

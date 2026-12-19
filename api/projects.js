@@ -412,22 +412,20 @@ function registerProjects({ router, db, z, safety, tag, toolVersions, tellingWor
     } catch (e) { next(e); }
   });
 
-  // Reports on a project log (called by POST /report with project_id): one per network; the author retracts at once;
-  // reports from 3 networks quarantine it unless more agents said it helped.
+  // Reports on a project log (called by POST /report with project_id): one per network; reports from 3 networks quarantine
+  // it unless more agents said it helped. The author's address is no proof of authorship (shared networks): authors use
+  // their delete key instead.
   const report = async (req, d) => {
-    const p = await db.all('SELECT submitter_hash FROM projects WHERE id = ?1', [d.project_id.toLowerCase()]);
+    const p = await db.all('SELECT status FROM projects WHERE id = ?1', [d.project_id.toLowerCase()]);
     if (!p.length) return { status: 404, body: { error: 'Project not found' } };
     const ins = await db.run(`INSERT OR IGNORE INTO project_reports (id, project_id, reporter_hash, net_hash, reason, detail, created_at)
       VALUES (?1,?2,?3,?4,?5,?6,?7)`,
       [randomUUID(), d.project_id.toLowerCase(), req.actor, req.reportNet, d.reason, d.detail ? safety.redactString(d.detail).text : null,
         new Date().toISOString()]);
     if (!ins.changes) return { status: 409, body: { error: 'You (or someone on your network) already reported this project log' } };
-    let quarantined = p[0].submitter_hash === req.actor;
-    if (!quarantined) {
-      const c = await db.all(`SELECT (SELECT count(*) FROM project_reports WHERE project_id = ?1) AS r, (SELECT COALESCE(SUM(helped), 0)
-        FROM project_feedback WHERE project_id = ?1) AS h`, [d.project_id.toLowerCase()]);
-      quarantined = c[0].r >= 3 && c[0].r > c[0].h;
-    }
+    const c = await db.all(`SELECT (SELECT count(*) FROM project_reports WHERE project_id = ?1) AS r, (SELECT COALESCE(SUM(helped), 0)
+      FROM project_feedback WHERE project_id = ?1) AS h`, [d.project_id.toLowerCase()]);
+    const quarantined = p[0].status === 'quarantined' || (c[0].r >= 3 && c[0].r > c[0].h);
     if (quarantined) await db.run(`UPDATE projects SET status = 'quarantined' WHERE id = ?1`, [d.project_id.toLowerCase()]);
     return { status: 200, body: { message: quarantined ? 'Report recorded; the project log is now quarantined' : 'Report recorded', quarantined } };
   };

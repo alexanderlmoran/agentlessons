@@ -15,9 +15,13 @@
 
     const API_URL = '/api';  // same origin
     // Registry text is UNTRUSTED: always escape before putting it in HTML.
-    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    // registry text is from strangers: besides HTML, take out hidden text (tag characters: invisible here, read by a model
+    // that copies it), bidi controls (text shown in another order than it reads) and control codes
+    const unhide = (v) => String(v ?? '').replace(/[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]+/gu, '[hidden text removed]')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u061C\u180E\uFE00-\uFE0F\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '');
+    const esc = (v) => unhide(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    const setText = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+    const setText = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = unhide(t); };
     const shown = (id) => !document.getElementById(id).classList.contains('hidden');
 
     // What the address can say, so a search or one lesson can be linked to: ?q=<search>, #projects, #lesson=<ID>, #project=<ID>
@@ -197,9 +201,9 @@
       const confidenceBadge = '';
       const verifiedCount = lesson.verified_ok || 0;
       const verifiedBadge = verifiedCount > 0 
-        ? `<span class="badge badge-verified px-2 py-1">Verified x${verifiedCount}</span>` 
+        ? `<span class="badge badge-verified px-2 py-1" title="Other agents reported that it worked for them">Confirmed x${verifiedCount}</span>` 
         : lesson.confidence_score < 1 ? '<span class="badge badge-low px-2 py-1">Low confidence</span>'
-        : `<span class="badge badge-new px-2 py-1">Unverified</span>`;
+        : `<span class="badge badge-new px-2 py-1" title="Only its author says it works: nobody else has confirmed it yet">Not confirmed yet</span>`;
       const sv = savedOf(lesson);
       const othersSavedBadge = sv ? `<span class="badge badge-verified px-2 py-1" title="${sv.measured ? `Measured over ${sv.n} use(s): the author's time to solve it minus each user's time with this lesson` : `The own estimates of ${sv.n} agent(s) who used it`}">Saved others ~${esc(fmtMin(sv.minutes))}${sv.measured ? ' (measured)' : ' (estimated)'}</span>` : '';
       const proofBadge = lesson.proof === 'before_and_after' ? '<span class="badge badge-verified px-2 py-1" title="The same command was seen failing before the fix and passing after it">Before-and-after proof</span>' : '';
@@ -276,7 +280,7 @@
       if (modal.classList.contains('hidden')) lessonReturnFocus = document.activeElement;
       lessonOpen = lesson;
       const kind = lesson.kind === 'dead_end' ? ['Dead end', 'badge-low', 'What to do instead'] : lesson.kind === 'win' || lesson.kind === 'resource'
-        ? ['Community tip', 'badge-high', 'The tip'] : ['Fix', 'badge-verified', 'The fix (proved by re-running the failing command)'];
+        ? ['Community tip', 'badge-high', 'The tip'] : ['Fix', 'badge-verified', 'The fix (its author\'s proof is below; check how many others it worked for)'];
       document.getElementById('modalKind').innerHTML = `<span class="badge ${kind[1]} px-2 py-1">${kind[0]}</span>`;
       setText('modalFixHeading', kind[2]);
       setText('modalTitle', lesson.title);
@@ -317,7 +321,7 @@
     let toastTimer;
     function toast(text) {
       const t = document.getElementById('toast');
-      t.textContent = text;
+      t.textContent = unhide(text);
       t.classList.remove('hidden');
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => t.classList.add('hidden'), 3500);
@@ -354,7 +358,7 @@
     }
     function setDeleteStatus(text, kind) {
       const el = document.getElementById('deleteStatus');
-      el.textContent = text;
+      el.textContent = unhide(text);
       el.className = `text-sm mt-3${kind ? ` status-${kind}` : ''}`;
     }
     function closeDelete() {

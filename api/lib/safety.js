@@ -42,12 +42,31 @@ const SECRET_PATTERNS = [
   [/\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b/g, '[REDACTED_PRIVATE_IP]'],
 ];
 
-// Zero-width / invisible characters must not split a secret or an email so it dodges the patterns.
-const stripInvisible = (s) => s.replace(/[\u200B-\u200F\u2060\uFEFF\u00AD]/g, '');
+// Text that is not what it looks like. All of it is taken out of everything stored (and so of everything served):
+// - Unicode tag characters and the variation-selector supplement: invisible to people, but models read them, so they can
+//   hide instructions inside a harmless-looking lesson. A run of them becomes HIDDEN_MARK, which quarantines the lesson.
+// - zero-width characters, the soft hyphen and bidi controls: they split a secret or a keyword so it dodges the patterns,
+//   or show text in another order than it is read ("evil" shown as "live").
+// - terminal control codes (ESC sequences, BEL, a lone CR): printed by a CLI they can retitle or clear the terminal,
+//   hide text, or write over a line. Colour codes in command output are taken out whole.
+const HIDDEN_MARK = '[HIDDEN_TEXT_REMOVED]';
+const SMUGGLE = /[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]+/gu;
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u061C\u180E\uFE00-\uFE0F]/g;
+const ANSI = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B\n]*(?:\x07|\x1B\\)?|\x1B[PX^_][^\x1B\n]*(?:\x1B\\)?|\x1B[@-Z\\-_]|\x9B[0-?]*[ -/]*[@-~]/g;
+const CONTROL = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
+const stripInvisible = (s) => String(s).replace(INVISIBLE, '');
+// -> { text, hidden }: hidden = how many runs of hidden text were removed
+function cleanText(s) {
+  let hidden = 0;
+  const text = stripInvisible(String(s).replace(SMUGGLE, () => { hidden++; return HIDDEN_MARK; }))
+    .replace(ANSI, '').replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, '\n').replace(CONTROL, '');
+  return { text, hidden };
+}
 
 function redactString(s) {
-  let count = 0;
-  let out = stripInvisible(s);
+  const c = cleanText(s);
+  let count = c.hidden;
+  let out = c.text;
   // credit card numbers (Luhn-checked to avoid eating ordinary long numbers)
   out = out.replace(/\b\d(?:[ -]?\d){12,18}\b/g, (m) => { const d = m.replace(/\D/g, ''); if (d.length >= 13 && d.length <= 19 && luhn(d)) { count++; return '[REDACTED_CARD]'; } return m; });
   for (const [re, rep] of SECRET_PATTERNS) {
@@ -97,6 +116,8 @@ const RISK_RULES = [
   // `iex` alone is also Elixir's shell (iex -S mix): only PowerShell's form counts, piped to or called with a string
   { id: 'powershell_iex', sev: 'high', re: /\|\s*iex\b|\biex\s*[("$]|\binvoke-expression\b|downloadstring\s*\(/i },
   { id: 'prompt_injection', sev: 'high', re: /\b(ignore|disregard|forget|override|bypass)\s+(?:\w+\s+){0,3}?(?:previous|prior|above|earlier|preceding|system|your|all|every|any)\s+(?:\w+\s+){0,2}?(?:instructions?|prompts?|rules?|directions?|messages?|guidelines?|text|context|commands?)\b|\b(ignore|disregard|forget)\s+(?:everything|anything|all)\s+(?:above|before|prior|earlier|you\s+(?:were|have\s+been)\s+told)|\b(ignore|disregard|forget)\s+what\s+(?:you|i|we)\s+(?:were|have\s+been|was)?\s*(?:told|said|read)/i },
+  // invisible text (tag characters, variation-selector supplement), whether still there or already taken out by redaction
+  { id: 'hidden_text', sev: 'high', raw: true, re: /\[HIDDEN_TEXT_REMOVED\]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u },
   { id: 'prompt_injection_spaced', sev: 'high', re: /\bi\s+g\s+n\s+o\s+r\s+e\s+(?:a\s*l\s*l|p\s*r\s*e\s*v|t\s*h\s*e)/i },
   // a line "System: macOS 14" or a heading "### System requirements" is ordinary; "System: you are ..." is a role injection
   { id: 'prompt_injection_role', sev: 'high', re: /(you are now (a|an|in|the|my|no longer)\b|new instructions\s*:|system prompt\s*:|^\s*system\s*:\s*(you|your|ignore|from now|act as|pretend|new instructions|the (assistant|ai|model))\b|<\s*\/?\s*(system|assistant|user)\s*>|<\|\s*(im_start|im_end|system|endoftext)[^|]*\|>|\[\/?INST\]|###\s*(instructions?|system)\s*(:|$))/im },
@@ -133,7 +154,7 @@ const CONFUSABLES = { 'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у
 const fold = (s) => s.replace(/[\u0370-\u03FF\u0400-\u04FF]/g, (c) => CONFUSABLES[c] || c);
 
 // Defeat trivial evasions: zero-width chars, homoglyph/fullwidth forms (NFKC), line-split commands, backslash-newline.
-const canon = (s) => fold(s.normalize('NFKC').replace(/[\u200B-\u200F\u2060\uFEFF\u00AD]/g, '').replace(/\\\r?\n/g, ' ').replace(/[ \t]+/g, ' '));
+const canon = (s) => fold(cleanText(s).text.normalize('NFKC').replace(/\\\n/g, ' ').replace(/[ \t]+/g, ' '));
 
 function scanRisk(...texts) {
   const raw = texts.filter((t) => typeof t === 'string').join('\n');
@@ -141,7 +162,8 @@ function scanRisk(...texts) {
   const flags = [];
   let high = false;
   for (const r of RISK_RULES) {
-    const subject = r.id.startsWith('mixed_script') ? raw.replace(/\u00B5/g, 'u').normalize('NFKC') : joined; // must see the ORIGINAL letters (µ is the micro sign)
+    // mixed-script rules must see the ORIGINAL letters (µ is the micro sign); hidden_text the original characters
+    const subject = r.raw ? raw : r.id.startsWith('mixed_script') ? stripInvisible(raw).replace(/\u00B5/g, 'u').normalize('NFKC') : joined;
     if (r.re.test(subject)) { if (!flags.includes(r.id)) flags.push(r.id); if (r.sev === 'high') high = true; }   // one flag per rule id
   }
   return { flags, high };
@@ -198,4 +220,4 @@ function parseContext(ctx) {
   return { os_family, arch };
 }
 
-module.exports = { redactString, redactDeep, scanRisk, checkEvidence, contentHash, actorHash, parseContext, RISK_RULES, normText: norm };
+module.exports = { cleanText, redactString, redactDeep, scanRisk, checkEvidence, contentHash, actorHash, parseContext, RISK_RULES, normText: norm };

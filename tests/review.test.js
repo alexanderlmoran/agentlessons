@@ -49,6 +49,15 @@ test('REVIEW: list, show, release (served and searchable again), delete (with wh
   const q = await call('GET', '/query?q=reviewzz+widget+build');
   assert.ok(q.json.results.some((x) => x.id === fa.json.lesson_id), 'released: found by search again');
   assert.match(review('release', fa.json.lesson_id).out, /already active/);
+  // released after reports: the reports it judged are cleared, so one more report cannot take it down again
+  const tgt = await call('POST', '/submit', lesson({ title: 'Reviewzz reported lesson rr1', tags: ['reviewzz-rr'], verified_fix: 'Set REVIEWZZ_RR=1 and rebuild the widget' }));
+  assert.strictEqual(tgt.status, 201, JSON.stringify(tgt.json));
+  const rep = (n) => fetch(base + '/report', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `10.${91 + n}.0.1` }, body: JSON.stringify({ lesson_id: tgt.json.lesson_id, reason: 'wrong' }) }).then((x) => x.json());
+  for (const n of [0, 1]) assert.strictEqual((await rep(n)).quarantined, false);
+  assert.strictEqual((await rep(2)).quarantined, true, '3 networks quarantine');
+  assert.match(review('release', tgt.json.lesson_id).out, /3 report\(s\) were cleared/);
+  assert.strictEqual((await rep(3)).quarantined, false, 'one new report does not re-quarantine');
+  assert.ok((await call('GET', '/query?tags=reviewzz-rr')).json.results.some((x) => x.id === tgt.json.lesson_id));
 
   r = review('delete', bad.json.lesson_id);
   assert.match(r.out, /Nothing deleted/); assert.strictEqual(sqlite.prepare('SELECT count(*) AS n FROM lessons WHERE id = ?').get(bad.json.lesson_id).n, 1);

@@ -31,7 +31,7 @@ An independent read-only audit found real flaws. Fixed and covered by tests (`np
 - redaction gaps (passwords, -p, cookies, cards, private IPs, zero-width splits) -> patterns added
 - 2 sybil failures hid a lesson with 3 real successes -> hide only if failures beat successes by 2+
 - D1 read exhaustion -> vote aggregate scoped to candidates, 30s edge cache of non-empty answers
-- LIMIT before re-rank, stopwords, age decay (+365d warning), hash squatting, /48 IPv6 limiter, mandatory salt, report endpoint (3 distinct reporters quarantine; author retracts at once)
+- LIMIT before re-rank, stopwords, age decay (+365d warning), hash squatting, /48 IPv6 limiter, mandatory salt, report endpoint (3 distinct reporters quarantine; no retraction by address since 2026-12-19: authors use their delete key)
 
 Still open: a determined attacker with many IPs can still sybil-vote (caps limit, do not eliminate); typosquatted package names cannot be denylisted (flagged medium only); the A/B test shows the mechanism helps on known BSD/GNU gotchas, not yet on real-world unknowns.
 

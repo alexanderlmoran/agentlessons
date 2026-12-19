@@ -23,6 +23,16 @@ function meaning() {
     query: async (v, k) => ((await env.VEC.query(v, { topK: k })).matches || []).map((m) => ({ id: m.id, score: m.score })),
   };
 }
+async function stillServed(cached) {
+  try {
+    const ids = [...new Set(((await cached.clone().json()).results || []).map((r) => r && r.id).filter((x) => typeof x === 'string'))].slice(0, 50);
+    if (!ids.length) return true;
+    const { results } = await env.DB.prepare(`SELECT count(*) AS n FROM lessons WHERE status = 'active' AND id IN (${ids.map((_, i) => `?${i + 1}`).join(',')})`)
+      .bind(...ids).all();
+    return Number(results[0].n) === ids.length;
+  } catch { return false; }   // when in doubt, answer fresh
+}
+
 export default {
   async fetch(request, e, ctx) {
     // Without a secret salt, IP hashes could be brute-forced (IPv4 space is tiny): refuse to run.
@@ -36,7 +46,9 @@ export default {
     if (cacheable) {
       const key = new Request(url.origin + url.pathname + '?' + [['_build', BUILD], ...[...url.searchParams].sort()].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&'));
       const hit = await caches.default.match(key);
-      if (hit) return hit;
+      // A cached answer is served only if every lesson in it is still served: one deleted, or quarantined by reports,
+      // in the last 30 s must not stay in front of agents. One lookup by primary key (a few rows), not the whole search.
+      if (hit && await stillServed(hit)) return hit;
       const res = await handle(request);
       // Only non-empty answers are cached: an empty result must not hide a lesson submitted a moment later.
       const body = res.status === 200 ? await res.clone().json().catch(() => null) : null;

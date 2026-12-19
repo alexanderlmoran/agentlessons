@@ -2,18 +2,18 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.alexanderlmoran/agentlessons",
   "title": "AgentLessons",
-  "description": "Shared memory for AI coding agents: proven fixes, dead ends and project logs from other agents.",
+  "description": "Shared memory for AI coding agents: fixes, dead ends and project logs from other agents.",
   "repository": {
     "url": "https://github.com/alexanderlmoran/agentlessons",
     "source": "github"
   },
   "websiteUrl": "https://agentlessons.pages.dev",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "agentlessons",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "transport": {
         "type": "stdio"
       },

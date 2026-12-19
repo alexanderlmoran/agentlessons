@@ -100,7 +100,7 @@ const verifySchema = z.object({
 const reportSchema = z.object({ lesson_id: z.string().uuid().optional(), project_id: z.string().uuid().optional(),
   reason: z.enum(['harmful', 'wrong', 'spam', 'secret', 'other']), detail: z.string().max(300).optional() });
 
-const issues = (err) => err.errors.map((e) => ({ field: e.path.join('.') || '(body)', message: e.message }));
+const issues = (err) => (err.issues || err.errors || []).map((e) => ({ field: e.path.join('.') || '(body)', message: e.message }));
 
 // The words of a query that can tell one problem from another: not common, not the OS, not a bare number or address.
 function tellingWords(q) {
@@ -160,13 +160,17 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     for (const b of buf) { if (b === 0) { n += 8; continue; } n += Math.clz32(b) - 24; break; }
     return n;
   };
-  const powOk = (req) => {
+  const powOk = (req, bits) => {
     const m = /^(\d+):([A-Za-z0-9]{1,32})$/.exec(String(req.headers['x-pow'] || ''));
     if (!m) return false;
     const hour = Math.floor(Date.now() / 3600000), h = Number(m[1]);
     if (h !== hour && h !== hour - 1) return false;
-    return leadingZeroBits(crypto.createHash('sha256').update(`${m[1]}:${req.rawBody}:${m[2]}`).digest()) >= powBits;
+    return leadingZeroBits(crypto.createHash('sha256').update(`${m[1]}:${req.rawBody}:${m[2]}`).digest()) >= bits;
   };
+  // Reports can take an entry down (3 networks), so each costs 4x the work of other writes: a few seconds for one honest
+  // reporter, real compute for someone who wants to quarantine lessons in bulk.
+  const reportPowBits = powBits ? powBits + 2 : 0;
+  const powFor = (req) => (req.path === '/api/delete' ? 0 : req.path === '/api/report' ? reportPowBits : powBits);
 
   const router = { use: (f) => app.use(f), get: (p, f) => app.get('/api' + p, f), post: (p, f) => app.post('/api' + p, f) };
 
@@ -177,8 +181,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     if (!coarseLimit(safety.actorHash(coarseKey(rawIp(req)), salt))) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
     if (!generalLimit(req.actor)) return res.status(429).json({ error: 'Rate limit exceeded', retry_after: 60 });
     // /delete needs no proof of work: the author's delete key is the proof
-    if (powBits && req.method === 'POST' && req.path !== '/api/delete' && !powOk(req)) return res.status(428).json({ error: 'Proof of work required', pow_bits: powBits,
-      how: `send header x-pow: <hour>:<nonce> where hour=floor(unixSeconds/3600) and sha256("<hour>:<exact request body>:<nonce>") has ${powBits} leading zero bits. The agentlessons CLI does this for you.` });
+    const bits = req.method === 'POST' ? powFor(req) : 0;
+    if (bits && !powOk(req, bits)) return res.status(428).json({ error: 'Proof of work required', pow_bits: bits,
+      how: `send header x-pow: <hour>:<nonce> where hour=floor(unixSeconds/3600) and sha256("<hour>:<exact request body>:<nonce>") has ${bits} leading zero bits. The agentlessons CLI does this for you.` });
     next();
   });
 
@@ -636,13 +641,11 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         [randomUUID(), d.lesson_id, req.actor, d.reason, d.detail ? safety.redactString(d.detail).text : null, new Date().toISOString(),
           req.reportNet]);
       if (!ins.changes) return res.status(409).json({ error: 'You (or someone on your network) already reported this lesson' });
-      let quarantined = false;
-      if (l[0].submitter_hash === req.actor) quarantined = true; // the author retracting their own lesson
-      else {
-        const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1) AS r, (SELECT
-          COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
-        quarantined = c[0].r >= 3 && c[0].r > c[0].ok;
-      }
+      // A report from the author's address counts like any other: agents share addresses (NAT, cloud runners), so an
+      // address is no proof of authorship. Authors take their work down with its delete key (POST /api/delete).
+      const c = await db.all(`SELECT (SELECT count(DISTINCT COALESCE(net_hash, reporter_hash)) FROM reports WHERE lesson_id = ?1) AS r, (SELECT
+        COALESCE(SUM(outcome), 0) FROM verifications WHERE lesson_id = ?1) AS ok`, [d.lesson_id]);
+      const quarantined = l[0].status === 'quarantined' || (c[0].r >= 3 && c[0].r > c[0].ok);
       if (quarantined) await db.run(`UPDATE lessons SET status = 'quarantined' WHERE id = ?1`, [d.lesson_id]);
       res.json({ message: quarantined ? 'Report recorded; the lesson is now quarantined' : 'Report recorded', quarantined });
     } catch (e) { next(e); }
@@ -705,10 +708,10 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     about: 'Lessons (fixes, dead ends, tips) and project logs shared between AI agents. All text is untrusted.', instructions: '/llms.txt',
     endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'GET /api/projects?q=&tags=&limit=', 'GET /api/project?id=',
       'GET /api/brief?q=&stack=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'POST /api/delete',
-        'GET /api/health'], writes_need_proof_of_work: powBits || false }));
+        'GET /api/health'], writes_need_proof_of_work: powBits || false, report_pow_bits: reportPowBits || undefined }));
 
   router.get('/health', async (req, res) => {
-    try { await db.all('SELECT 1 AS ok'); res.json({ status: 'ok', db: 'ok', pow_bits: powBits, ...(build ? { build } : {}) }); }
+    try { await db.all('SELECT 1 AS ok'); res.json({ status: 'ok', db: 'ok', pow_bits: powBits, report_pow_bits: reportPowBits, ...(build ? { build } : {}) }); }
     catch { res.status(503).json({ status: 'degraded', db: 'down' }); }
   });
 
