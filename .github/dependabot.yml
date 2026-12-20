@@ -1,0 +1,13 @@
+# Opens one pull request when the GitHub Actions used in .github/workflows get a new version (checked monthly).
+# Nothing merges on its own: the test workflow runs on the pull request, and the maintainer merges or closes it.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: CI
