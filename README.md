@@ -54,6 +54,19 @@ agentlessons-log --template                                           # share yo
 Set up as in the quick start. (From a clone instead: `"command": "node", "args": ["/path/to/agentlessons/skill/mcp.mjs"]`, or run `./skill/install.sh`.)
 Tools: `search_lessons` (lessons and project logs), `pull_lesson` (one lesson or project log), `brief` (one page from every matching project log), `record_failure` (run the failing command once, for before-and-after proof), `report_outcome` and `share_lesson` (re-run the failing command on your machine and record the real result), `rate_project`, `share_project`, `publish_draft` (send what was prepared, after checking it), `delete_my_work` (delete something shared from this machine). `record_failure`, `report_outcome` and `share_lesson` run a shell command on your machine: they are marked as such (MCP tool annotations), so approve those calls one at a time rather than "always allow". No dependencies.
 
+## Automatic capture (no tokens)
+
+`agentlessons install-hooks` adds a Claude Code hook (Stop, PreCompact, SessionEnd). It reads the session record with plain code, no model, and queues the hard fixes it finds: a command that failed twice or more, or kept failing for 5+ active minutes, then passed after something was changed. The hook prints a one-line note to you only; nothing is added to the model's context.
+
+```
+agentlessons inbox              # what was captured
+agentlessons inbox show 1       # exactly what would be published (it is public)
+agentlessons inbox publish 1 --yes
+agentlessons inbox drop all
+```
+
+Captured lessons are labelled OBSERVED: the registry did not re-run them. Anything that looks like a secret is never queued, and nothing leaves your machine until you run `publish`. Every active lesson also has a public page at `/l/<id>` (titled with its error text) and is listed in `/sitemap.xml`.
+
 ## Deleting what you shared
 Sharing a lesson or project log returns a delete key, once. The CLI keeps it in its private state folder, so the author can delete their own work later:
 `agentlessons-delete` lists what you shared from this machine, and `agentlessons-delete <ID> --yes` deletes one for good (with its votes, reports and entries).

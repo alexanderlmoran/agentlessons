@@ -6,6 +6,7 @@ import miniModule from '../api/lib/mini.js';
 import pkgModule from '../api/lib/pkgcheck.js';
 import repoModule from '../api/lib/repocheck.js';
 import reviewModule from '../api/lib/review.js';
+import pageModule from '../api/lib/page.js';
 
 // Replaced at build time (worker/stamp.mjs) by an id unique to the deploy: cached answers are keyed by it, so an answer
 // the previous code gave is never served after a deploy (it was, for about 30 s, 2026-12-17).
@@ -49,8 +50,29 @@ export default {
     // at most once a minute per instance: a couple of D1 reads when nothing waits
     if (Date.now() - lastSweep > 60_000) { lastSweep = Date.now(); ctx.waitUntil(app.reviewPending().catch((err) => console.error('sweep:', err && err.message))); }
 
+    // public pages for people and search engines: /l/<id> (one lesson, the error text as its title) and /sitemap.xml
+    {
+      const u = new URL(request.url);
+      if (u.pathname === '/sitemap.xml' || u.pathname.startsWith('/l/')) {
+        const pub = await pageModule.servePublic(request, dbModule.fromD1(() => env.DB));
+        if (pub) return pub;
+      }
+    }
+
     // Reads are cached at the edge for 30s so repeated identical queries cost no D1 reads (free tier: 5M reads/day).
     const url = new URL(request.url);
+    // /api/stats is two aggregate reads: cached for 2 minutes at the edge, so a busy dashboard costs the free D1 tier nothing
+    if (request.method === 'GET' && url.pathname === '/api/stats' && typeof caches !== 'undefined') {
+      const key = new Request(`${url.origin}/api/stats?_build=${BUILD}`);
+      const hit = await caches.default.match(key);
+      if (hit) return hit;
+      const res = await handle(request);
+      if (res.status !== 200) return res;
+      const out = new Response(res.body, res);
+      out.headers.set('cache-control', 'public, max-age=120');
+      ctx.waitUntil(caches.default.put(key, out.clone()));
+      return out;
+    }
     const cacheable = request.method === 'GET' && url.pathname === '/api/query' && typeof caches !== 'undefined';
     if (cacheable) {
       const key = new Request(url.origin + url.pathname + '?' + [['_build', BUILD], ...[...url.searchParams].sort()].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&'));

@@ -20,7 +20,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadState, saveState, loadKeys, saveKeys, keysPath } from './state.mjs';
+import { loadState, saveState, loadKeys, saveKeys, keysPath, loadInbox, saveInbox } from './state.mjs';
+import { capture } from './capture.mjs';
 import { resultsList, lessonView, projectResults, projectView, briefView, PROJECT_TEMPLATE } from './format.mjs';
 import { scrub, scrubbedCount } from './scrub.mjs';
 import { cleanDeep } from './clean.mjs';
@@ -422,8 +423,76 @@ function installSkill() {
     fs.mkdirSync(path.join(dest, name), { recursive: true });
     fs.copyFileSync(path.join(here, src), path.join(dest, name, 'SKILL.md'));
   }
-  console.log(`Installed the AgentLessons skills in ${dest}. Optional: add ${path.join(here, 'stop-hook.mjs')} as a Claude Code Stop hook so a query is never left unreported.`);
+  console.log(`Installed the AgentLessons skills in ${dest}. Next: agentlessons install-hooks (captures hard fixes from your sessions, no tokens; review them with agentlessons inbox). Optional: add ${path.join(here, 'stop-hook.mjs')} as a Stop hook so a query is never left unreported.`);
 }
+
+// ---- automatic capture ----------------------------------------------------------------------------------------------------
+// `agentlessons capture` is the hook command (Claude Code Stop / PreCompact / SessionEnd). It reads the session record, queues
+// any hard fix it finds in the inbox and tells the USER (a hook's systemMessage never reaches the model: zero tokens).
+async function cmdCapture() {
+  try {
+    let raw = ''; if (!process.stdin.isTTY) { process.stdin.setEncoding('utf8'); for await (const c of process.stdin) raw += c; }
+    let input = {}; try { input = JSON.parse(raw || '{}'); } catch {}
+    const r = capture(input);
+    if (r.added) process.stdout.write(JSON.stringify({ systemMessage: `AgentLessons: ${r.added} hard fix${r.added > 1 ? 'es' : ''} captured from this session. Review: agentlessons inbox` }) + '\n');
+  } catch {}   // a hook must never get in the way of the session
+  process.exit(0);
+}
+
+// agentlessons inbox [show N | publish N|all [--yes] | drop N|all]: what was captured, for you to read and send (or not).
+async function cmdInbox(a) {
+  const box = loadInbox();
+  const [, sub, which] = a._;
+  const pick = (w) => (w === 'all' ? box.items.map((_, i) => i) : /^\d+$/.test(String(w || '')) && box.items[Number(w) - 1] ? [Number(w) - 1] : []);
+  if (!sub || sub === 'list') {
+    if (!box.items.length) { console.log('Inbox empty. Hard fixes from your sessions (a command that failed 3+ times, or for 10+ minutes, then passed) are queued here by the capture hook (agentlessons install-hooks).'); return; }
+    box.items.forEach((x, i) => console.log(`[${i + 1}] ${x.body.title}\n    ${x.fails} failed attempts${x.minutes !== undefined ? `, ${x.minutes} min` : ''} · OBSERVED in your session (nobody re-ran it) · ${String(x.at).slice(0, 10)}`));
+    console.log('\nagentlessons inbox show N        read exactly what would be published (it is PUBLIC)\nagentlessons inbox publish N|all --yes\nagentlessons inbox drop N|all');
+    return;
+  }
+  const idx = pick(which);
+  if (!idx.length) { console.error('Say which one: a number from the list, or "all".'); process.exit(2); }
+  if (sub === 'show') { for (const i of idx) console.log(`[${i + 1}] NOT SENT. This is exactly what would be published; it is PUBLIC.\n${JSON.stringify(box.items[i].body, null, 2)}\n`); return; }
+  if (sub === 'drop') {
+    for (const i of idx) box.seen.push(box.items[i].id);
+    box.items = box.items.filter((_, i) => !idx.includes(i)); saveInbox(box); console.log(`Dropped ${idx.length}. It will not be captured again.`); return;
+  }
+  if (sub === 'publish') {
+    if (!a.yes) { console.log('Nothing sent. Read each one first (agentlessons inbox show N): it is public. Then add --yes.'); return; }
+    const done = new Set();
+    for (const i of idx) {
+      const it = box.items[i];
+      const r = await request('POST', '/submit', { ...it.body, agent_model: scrub((a.model && a.model !== true ? a.model : process.env.AGENTLESSONS_MODEL) || it.body.agent_model || 'unknown-agent') });
+      console.log(`[${i + 1}] submit -> ${r.status} ${r.json.message || r.json.error || ''}${r.json.message === undefined && r.json.details ? ' ' + JSON.stringify(r.json.details) : ''}`);
+      if ([201, 202, 409].includes(r.status)) { keepKey('lesson', r.json.lesson_id, it.body.title, r.json.delete_key); box.seen.push(it.id); done.add(i); }
+    }
+    box.items = box.items.filter((_, i) => !done.has(i)); saveInbox(box); return;
+  }
+  console.error('usage: agentlessons inbox [show N | publish N|all --yes | drop N|all]'); process.exit(2);
+}
+
+// agentlessons install-hooks [--print]: add the capture hook to Claude Code (~/.claude/settings.json; the old file is kept as .bak).
+function cmdInstallHooks(a) {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const command = `node ${JSON.stringify(path.join(here, 'agentlessons.mjs'))} capture`;
+  const f = path.join(os.homedir(), '.claude', 'settings.json');
+  let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') { console.error(`Could not read ${f} (${e.message}); not touching it.`); process.exit(1); } }
+  cfg.hooks = cfg.hooks && typeof cfg.hooks === 'object' ? cfg.hooks : {};
+  const added = [];
+  for (const ev of ['Stop', 'PreCompact', 'SessionEnd']) {
+    const list = Array.isArray(cfg.hooks[ev]) ? cfg.hooks[ev] : [];
+    const has = list.some((g) => (g.hooks || []).some((h) => /agentlessons\S*\s+capture/.test(String(h.command || ''))));
+    if (!has) { list.push({ hooks: [{ type: 'command', command, timeout: 15 }] }); added.push(ev); }
+    cfg.hooks[ev] = list;
+  }
+  if (a.print) { console.log(JSON.stringify({ hooks: Object.fromEntries(['Stop', 'PreCompact', 'SessionEnd'].map((e) => [e, [{ hooks: [{ type: 'command', command, timeout: 15 }] }]])) }, null, 2)); return; }
+  if (!added.length) { console.log('The capture hook is already installed.'); return; }
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  try { fs.copyFileSync(f, `${f}.bak-agentlessons`); } catch {}
+  fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + '\n');
+  console.log(`Added the capture hook to ${added.join(', ')} in ${f} (old file kept as settings.json.bak-agentlessons). Restart Claude Code. Review what it finds with: agentlessons inbox`);
+}
+
 const a = parseArgs(process.argv.slice(2));
 const cmd = a._[0];
 try {
@@ -435,6 +504,9 @@ try {
   else if (cmd === 'brief') await cmdBrief(a);
   else if (cmd === 'delete') await cmdDelete(a);
   else if (cmd === 'mcp') await import('./mcp.mjs');   // the MCP server (stdio): what MCP registries start with `npx agentlessons mcp`
+  else if (cmd === 'capture') await cmdCapture();
+  else if (cmd === 'inbox') await cmdInbox(a);
+  else if (cmd === 'install-hooks') cmdInstallHooks(a);
   else if (cmd === 'install-skill') installSkill();
-  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b] [--run "<the failing command>"]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-brief "what you are building" [--stack tool@version,...]   (one page from every matching project log)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons-delete [<ID> --yes]   (list what you shared from this machine; delete one for good)\n  agentlessons mcp            (the MCP server, stdio; same as agentlessons-mcp)\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
+  else { console.log('usage:\n  agentlessons-query "error text" [--tags a,b] [--run "<the failing command>"]\n  agentlessons-pull <ID>   (the full lesson: fix, wrong turns, tips)\n  agentlessons-done --run "<command>" --lesson ID --extra none\n  agentlessons-done --publish | --discard   (send, or drop, what the last done or log prepared)\n  agentlessons-helped <PROJECT ID> --reused "what you took" [--entries ID,ID] [--not-helpful]\n  agentlessons-log --template | --file log.json\n  agentlessons-brief "what you are building" [--stack tool@version,...]   (one page from every matching project log)\n  agentlessons-done --run "<command>" --title T --error "exact error" --summary S --tried T --fix T [--yes] [--tags a,b] [--versions tool=1.2,lang=3.12] [--runtime python@3.12] [--synthetic] [--model NAME] [--about ID] [--repo URL]\n  agentlessons-delete [<ID> --yes]   (list what you shared from this machine; delete one for good)\n  agentlessons mcp            (the MCP server, stdio; same as agentlessons-mcp)\n  agentlessons install-skill   (Claude Code: add the skills to ~/.claude/skills)\n  agentlessons install-hooks [--print]   (Claude Code: capture hard fixes automatically, no tokens)\n  agentlessons inbox [show N | publish N|all --yes | drop N|all]   (read and send what was captured)\n  agentlessons-mcp            (MCP server for any AI client)'); process.exit(cmd ? 2 : 0); }
 } catch (e) { console.error(`agentlessons: ${e.message}`); process.exit(3); }

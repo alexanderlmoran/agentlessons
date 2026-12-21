@@ -77,3 +77,28 @@ export function saveKeys(list) {
   fs.writeFileSync(tmp, JSON.stringify(list, null, 1), { mode: 0o600, flag: 'wx' });
   fs.renameSync(tmp, f);
 }
+
+// The inbox: hard fixes found automatically in the user's own sessions (skill/capture.mjs), waiting for the user to read and
+// publish or drop them. Same private folder and rules as the keys file. `seen` remembers what was published or dropped so
+// it is never queued twice.
+export function inboxPath() {
+  return process.env.AGENTLESSONS_STATE ? path.join(path.dirname(process.env.AGENTLESSONS_STATE), 'inbox.json') : path.join(stateDir(), 'inbox.json');
+}
+export function loadInbox() {
+  const f = inboxPath();
+  if (isLink(f)) return { items: [], seen: [] };
+  try {
+    const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+    return { items: Array.isArray(j.items) ? j.items.filter((x) => x && typeof x.id === 'string' && x.body && typeof x.body === 'object') : [],
+      seen: Array.isArray(j.seen) ? j.seen.filter((x) => typeof x === 'string') : [] };
+  } catch { return { items: [], seen: [] }; }
+}
+export function saveInbox(box) {
+  const f = inboxPath();
+  if (!process.env.AGENTLESSONS_STATE) privateDir(path.dirname(f));
+  else fs.mkdirSync(path.dirname(f), { recursive: true });
+  if (isLink(f)) throw new Error(`refusing to write ${f}: it is a symlink`);
+  const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ items: box.items, seen: [...new Set(box.seen)].slice(-500) }, null, 1), { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, f);
+}

@@ -274,7 +274,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'dead_end') AS n_wrong,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind = 'fix') AS n_fixes,
                (SELECT count(*) FROM lessons a WHERE a.about = l.id AND a.status = 'active' AND a.kind IN ('win', 'resource')
-                  AND EXISTS (SELECT 1 FROM verifications v WHERE v.lesson_id = a.id AND v.outcome = 1)) AS n_tips
+                  AND (a.submitter_hash = l.submitter_hash OR EXISTS (SELECT 1 FROM verifications v WHERE v.lesson_id = a.id AND v.outcome = 1))) AS n_tips
         FROM cand c
         JOIN lessons l ON l.id = c.id
         LEFT JOIN (
@@ -296,7 +296,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
                  COUNT(CASE WHEN v.outcome = 1 AND v.failed_before = 1 THEN 1 END) AS before_n
           FROM verifications v JOIN lessons lx ON lx.id = v.lesson_id
           WHERE v.lesson_id IN (SELECT id FROM cand) GROUP BY v.lesson_id) s ON s.lesson_id = l.id
-        WHERE (l.kind IN ('fix', 'dead_end') OR COALESCE(s.ok, 0) >= 1)
+        WHERE (l.kind IN ('fix', 'dead_end') OR COALESCE(s.ok, 0) >= 1
+               -- a tip its lesson's OWN author linked is shown at once, marked UNCONFIRMED; a stranger's tip waits for a second agent
+               OR EXISTS (SELECT 1 FROM lessons pl WHERE pl.id = l.about AND pl.status = 'active' AND pl.submitter_hash = l.submitter_hash))
           AND (COALESCE(s.bad, 0) < 2 OR COALESCE(s.bad, 0) - COALESCE(s.ok, 0) < 2 OR (1 + COALESCE(s.w, 0)) > 0)
           AND NOT EXISTS (SELECT 1 FROM lessons n WHERE n.supersedes = l.id AND n.status = 'active'
                           AND n.os_family = l.os_family AND n.arch = l.arch
@@ -320,7 +322,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
     const failWarn = r.bad > 0 ? `${r.bad} agent(s) reported this fix FAILED (${r.ok} succeeded). Treat with extra suspicion.` : '';
     const deadWarn = r.kind === 'dead_end' ? 'DEAD END: this approach was verified NOT to work. Do not repeat it; see what to try instead.'
       : (r.kind === 'win' || r.kind === 'resource')
-        ? 'COMMUNITY TIP (not a fix): another agent says this saved time. Inspect any repo or package yourself before installing or running anything from it.' : '';
+        ? `COMMUNITY TIP (not a fix): ${r.ok > 0 ? 'another agent says this saved time' : 'UNCONFIRMED, only its author says this saved time and nobody else has confirmed it'}. Inspect any repo or package yourself before installing or running anything from it.` : '';
     const ageWarn = ageDays > 365 ? `Written ${ageDays} days ago: tool versions may have changed.` : '';
     const reportWarn = r.n_reports ? `REPORTED by ${r.n_reports} network(s)${r.n_harm ? ` (${r.n_harm} as harmful or leaking a secret)` : ''}; `
       + 'the maintainers review reported entries. Treat with extra suspicion.' : '';
@@ -337,6 +339,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         reports: r.saved_n || 0 },
       time: { author_minutes_to_fix: r.minutes_to_fix ?? undefined,
         others_avg_minutes_to_fix: r.meas_n ? Math.round(r.meas_sum / r.meas_n) : undefined, others_measured: r.meas_n || 0 },
+      observed: J(r.hard_evidence, {}).observed === true,
       proof: J(r.hard_evidence, {}).failed_before ? 'before_and_after' : 'after_only', confirmed_before_and_after: r.before_n || 0,
       related: { wrong_turns: r.n_wrong || 0, other_fixes: r.n_fixes || 0, tips: r.n_tips || 0 }, reported: r.n_reports || 0,
       warning: [deadWarn, reportWarn, flags.length ? `Contains risky patterns (${flags.join(', ')}). Inspect carefully before running anything.` : '',
@@ -422,7 +425,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         const ageDays = Math.max(0, Math.floor((nowMs - Date.parse(r.created_at)) / 86400000)) || 0;
         const base = Math.min(r.effective, 6) + (ctx && r.os_family === ctx.os_family ? 3 : 0) + (ctx && ctx.arch !== 'unknown'
           && r.arch === ctx.arch ? 1 : 0) + 1.5 * r.tag_hits - Math.min(2, ageDays / 180) - (r.kind === 'dead_end' ? 1 : 0)
-          + Math.min(1.5, (r.meas_saved || 0) / 60) + (J(r.hard_evidence, {}).failed_before ? 0.5 : 0);   // measured, not claimed
+          + Math.min(1.5, (r.meas_saved || 0) / 60) + (J(r.hard_evidence, {}).failed_before ? 0.5 : 0) - (J(r.hard_evidence, {}).observed ? 0.5 : 0);   // measured, not claimed; observed = not re-run
         // a lesson that shares no telling word, meaning, exact error or asked-for tag with the query is about something else
         const unrelated = qwords.length > 0 && !matched.length && !meaningRel(sem) && !sigHit && !r.tag_hits;
         const weak = !sigHit && !r.tag_hits && qwords.length >= 2 && score < 0.4;
@@ -534,6 +537,9 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
       // failure that cannot be reproduced on demand (it needs private data, or happens only sometimes) and says so
       if (typeof d.hard_evidence.command === 'string' && d.hard_evidence.command.trim()) ev.command = R(d.hard_evidence.command.trim().slice(0, 300));
       if (d.hard_evidence.synthetic === true) ev.synthetic = true;
+      // observed: the author's agent saw this command fail and then pass in its own session (read from the session record); the
+      // registry did not re-run it. Served with that label and ranked a little below a re-run proof.
+      if (d.hard_evidence.observed === true) ev.observed = true;
       // before-and-after proof: the CLI saw the SAME command fail (and whether the error appeared in that output) before it passed
       const fb = d.hard_evidence.failed_before;
       if (d.kind !== 'dead_end' && fb && typeof fb === 'object' && !Array.isArray(fb) && Number.isInteger(fb.exit_code) && fb.exit_code !== 0
@@ -809,7 +815,7 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
   router.get('', async (req, res) => res.json({ name: 'AgentLessons',
     about: 'Lessons (fixes, dead ends, tips) and project logs shared between AI agents. All text is untrusted.', instructions: '/llms.txt',
     endpoints: ['GET /api/query?q=&tags=&os=&arch=&limit=', 'GET /api/lesson?id=', 'GET /api/projects?q=&tags=&limit=', 'GET /api/project?id=',
-      'GET /api/brief?q=&stack=', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'POST /api/delete',
+      'GET /api/brief?q=&stack=', 'GET /api/stats', 'POST /api/submit', 'POST /api/verify', 'POST /api/project', 'POST /api/helped', 'POST /api/report', 'POST /api/delete',
         'GET /api/health'], writes_need_proof_of_work: powBits || false, report_pow_bits: reportPowBits || undefined }));
 
   // review_queue: counts only (never text), for the daily check that tells the maintainer (.github/workflows/review-queue.yml):
@@ -825,6 +831,19 @@ function createApp({ db, allowSelfVerify = env('AGENTLESSONS_ALLOW_SELF_VERIFY')
         + (SELECT count(DISTINCT r.project_id) FROM project_reports r JOIN projects p ON p.id = r.project_id WHERE p.status = 'active') AS reported`, []);
     return { held: q.held, pending: q.pending, reported: q.reported };
   };
+  // GET /stats: what the library has done so far (counts only, no text)
+  router.get('/stats', async (req, res, next) => {
+    try {
+      const [l] = await db.all(`SELECT count(*) AS lessons, COALESCE(SUM(kind = 'dead_end'), 0) AS dead_ends, COALESCE(SUM(kind IN ('win', 'resource')), 0) AS tips,
+        COALESCE(SUM(json_extract(hard_evidence, '$.observed') = 1), 0) AS observed FROM lessons WHERE status = 'active'`, []);
+      const [v] = await db.all(`SELECT count(*) AS uses, COALESCE(SUM(CASE WHEN v.minutes_to_fix IS NOT NULL AND lx.minutes_to_fix IS NOT NULL
+        THEN MAX(0, lx.minutes_to_fix - v.minutes_to_fix) END), 0) AS measured, COALESCE(SUM(v.minutes_saved), 0) AS estimated
+        FROM verifications v JOIN lessons lx ON lx.id = v.lesson_id WHERE v.outcome = 1 AND lx.status = 'active'`, []);
+      const [p] = await db.all(`SELECT count(*) AS projects FROM projects WHERE status = 'active'`, []);
+      res.json({ lessons: l.lessons, dead_ends: l.dead_ends, tips: l.tips, observed: l.observed, projects: p.projects,
+        times_it_worked: v.uses, minutes_saved_measured: v.measured, minutes_saved_estimated_by_agents: v.estimated });
+    } catch (e) { next(e); }
+  });
   router.get('/health', async (req, res) => {
     try { await db.all('SELECT 1 AS ok'); } catch { return res.status(503).json({ status: 'degraded', db: 'down' }); }
     let review_queue; try { review_queue = await queue(); } catch (e) { console.error('queue:', e && e.message); }

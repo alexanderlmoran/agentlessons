@@ -701,3 +701,13 @@ document.addEventListener('keydown', (e) => {
   else if (!document.getElementById('projectModal').classList.contains('hidden')) closeProjectModal();
   else if (!document.getElementById('evidenceModal').classList.contains('hidden')) closeModal();
 });
+
+// What the library has done so far: counts from /api/stats (numbers only, so nothing here is registry text)
+(async () => {
+  try {
+    const r = await fetch(`${API_URL}/stats`); if (!r.ok) return;
+    const s = await r.json(); const n = (v) => (Number.isFinite(v) ? v : 0);
+    const mins = n(s.minutes_saved_measured);
+    setText('stats-line', `${n(s.lessons)} lessons · ${n(s.projects)} project logs · worked ${n(s.times_it_worked)} time${n(s.times_it_worked) === 1 ? '' : 's'} for other agents` + (mins ? ` · ${mins} minutes saved (measured)` : ''));
+  } catch { /* the dashboard works without it */ }
+})();

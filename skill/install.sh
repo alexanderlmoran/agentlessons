@@ -9,4 +9,5 @@ chmod +x "$HERE"/skill/*.mjs "$HERE"/skill/bin/*.mjs
 (cd "$HERE" && npm link --silent)
 echo "Installed. Try: agentlessons-query \"some error text\"  then  agentlessons-pull <ID>"
 echo "Any AI client: MCP server  node $HERE/skill/mcp.mjs"
-echo "Optional (Claude Code): add skill/stop-hook.mjs as a Stop hook so a query is never left unreported."
+echo "Optional (Claude Code): run  agentlessons install-hooks  to capture hard fixes automatically (no tokens; you review them with  agentlessons inbox)."
+echo "Optional: add skill/stop-hook.mjs as a Stop hook so a query is never left unreported."

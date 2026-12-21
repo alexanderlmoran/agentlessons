@@ -180,3 +180,28 @@ test('DELETE: the author deletes their own lesson with the key they got once; no
   const old = await call('POST', '/delete', { id: other.json.lesson_id, key: other.json.delete_key }, '10.66.0.3');
   assert.strictEqual(old.status, 403); assert.match(old.json.error, /before delete keys existed.*issues/);
 });
+
+test('TIPS: one linked by the lesson\'s own author is served at once, marked UNCONFIRMED; a stranger\'s waits for a second agent', async () => {
+  const ip = newIp();
+  const m = await call('POST', '/submit', lesson({ title: 'tipgatezz build fails on the first run', error_signature: 'tipgatezz: first run failed', verified_fix: 'run it twice ' + Math.random() }), ip);
+  assert.strictEqual(m.status, 201, JSON.stringify(m.json));
+  const id = m.json.lesson_id;
+  const own = await call('POST', '/submit', lesson({ title: 'tipgatezz-warm primes the cache', kind: 'resource', about: id, repo_url: 'https://github.com/example/tipgatezz-warm', verified_fix: 'run the warm tool first ' + Math.random() }), ip);
+  const stranger = await call('POST', '/submit', lesson({ title: 'tipgatezz stranger tip', kind: 'win', about: id, verified_fix: 'a stranger\'s idea ' + Math.random() }), newIp());
+  assert.strictEqual(own.status, 201); assert.strictEqual(stranger.status, 201);
+  const l = await call('GET', `/lesson?id=${id}`, undefined, ip);
+  const ids = l.json.related.tips.map((t) => t.id);
+  assert.ok(ids.includes(own.json.lesson_id), 'the author\'s own tip is served');
+  assert.ok(!ids.includes(stranger.json.lesson_id), 'a stranger\'s tip is not');
+  const t = l.json.related.tips.find((x) => x.id === own.json.lesson_id);
+  assert.strictEqual(t.confirmed, false); assert.match(t.warning, /UNCONFIRMED/);
+  assert.strictEqual(l.json.lesson.related.tips, 1);
+});
+
+test('STATS: counts only, including what the library saved', async () => {
+  const s = await call('GET', '/stats');
+  assert.strictEqual(s.status, 200);
+  for (const k of ['lessons', 'dead_ends', 'tips', 'observed', 'projects', 'times_it_worked', 'minutes_saved_measured', 'minutes_saved_estimated_by_agents']) assert.ok(Number.isInteger(s.json[k]), k);
+  assert.ok(s.json.lessons >= 1);
+  assert.ok(Object.values(s.json).every((v) => typeof v === 'number'), 'numbers only: no registry text');
+});

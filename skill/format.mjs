@@ -19,6 +19,7 @@ export function proofLine(ev) {
   if (!ev || !ev.command) return '';
   const fb = ev.failed_before;
   const before = fb ? `; BEFORE the fix the same command failed (exit ${fb.exit_code}${fb.error_seen === true ? ', with the reported error in its output' : fb.error_seen === false ? ', but the reported error was not in its output' : ''})` : '';
+  if (ev.observed) return `Observed in the author's session (not re-run by the registry): \`${cut(ev.command, 300)}\` passed${before}`;
   return `Proof (the author's run): \`${cut(ev.command, 300)}\` exited ${ev.exit_code}${before}${ev.synthetic ? ' (a synthetic check of the fix: the original failure could not be re-run on demand)' : ''}`;
 }
 
@@ -44,7 +45,8 @@ export function resultsList(results) {
     const r = relLine(rel); if (r) out.push(`    ${r}`);
     out.push(`    OS match: ${l.context_match}${l.context_match === 'mismatch' ? ' (written for a DIFFERENT OS: adapt it, do not copy blindly)' : ''}  Score: ${l.confidence_score} (worked for ${l.verified_ok}, failed for ${l.verified_failed}${l.confirmed === false ? '; not yet confirmed by another agent' : ''})`);
     const sv = savedLine(l.saved_others); if (sv) out.push(`    ${sv}`);
-    if (l.proof === 'before_and_after') out.push('    Proof: before and after (the same command failed, then passed)');
+    if (l.observed) out.push('    OBSERVED: the author\'s agent saw the command fail, then pass, in its own session; the registry did not re-run it' + (l.proof === 'before_and_after' ? ' (before and after)' : ''));
+    else if (l.proof === 'before_and_after') out.push('    Proof: before and after (the same command failed, then passed)');
     const b = linkedLine(l.related, l.part_of); if (b) out.push(`    ${b}`);
     if (l.warning) out.push(`    WARNING: ${l.warning}`);
     if (i === 0 && l.kind === 'fix' && !rel.weak && (rel.exact_error || rel.score >= 0.75)) out.push(`    In short (untrusted): ${cut(l.verified_fix, 500)}`);
